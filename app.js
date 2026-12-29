@@ -1,0 +1,273 @@
+/* Screens, saving and sending. Season logic is in logic.js; the VBS form is in vbs.js. */
+{
+const KEY = 'nestbox.v1', $ = s => document.querySelector(s), app = $('#app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const clock = () => new Date().toTimeString().slice(0, 5);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const hosted = !!window.claude;
+
+/* ---- saved state ---- */
+let S = { trails: {}, cur: null, me: '' }, storeOk = true;
+try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { storeOk = false; }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); storeOk = true; } catch (e) { storeOk = false; } };
+let view = 'home', tries = false, openBox = null, year = null, busy = false, msg = '';
+const T = () => S.trails[S.cur];
+const live = t => t.visits.filter(v => !v.deleted).sort(byDate);
+const newTrail = (name, n) => ({ name, info: {}, boxes: Array.from({ length: n }, (_, i) => ({ id: 'b' + (i + 1), name: String(i + 1) })), visits: [], conn: null, cfgAt: 0 });
+const idFor = n => n.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'trail';
+const toast = t => { $('#toast').textContent = t; clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').textContent = '', 4500); };
+const ask = (title, text, yes) => new Promise(ok => { const d = $('#dlg'); d.innerHTML = `<div class="stack"><h2>${esc(title)}</h2><p>${esc(text)}</p><div class="row"><button class="go" value="y">${esc(yes)}</button><button value="n">Cancel</button></div></div>`; d.onclick = e => { const b = e.target.closest('button'); if (b) { d.close(); ok(b.value === 'y'); } }; d.oncancel = () => ok(false); d.showModal(); });
+const isEx = () => String(S.cur).startsWith('example');
+/* Two copies: one stopped at July 25 to try a check on, one finished to see the report */
+function loadExample() {
+  const mid = JSON.parse(JSON.stringify(EXAMPLE)); S.trails['example-full'] = JSON.parse(JSON.stringify(EXAMPLE)); S.trails['example-full'].name = 'Barcroft example, full season';
+  mid.name = 'Barcroft example, July'; mid.visits = mid.visits.filter(v => v.date <= '2026-07-25'); S.trails['example-july'] = mid; S.cur = 'example-july'; year = 2026;
+}
+
+/* ---- sending to the shared Google Sheet ---- */
+async function call(conn, body) {
+  const r = await fetch(conn.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: conn.key, ...body }), redirect: 'follow' });
+  const j = await r.json(); if (!j.ok) throw new Error(j.error || 'The sheet refused the request.'); return j;
+}
+async function sync(loud) {
+  const id = S.cur, t = T(); if (!t || !t.conn || busy) return;
+  if (!navigator.onLine) { if (loud) toast('No signal. Checks are saved on this phone and will send later.'); return; }
+  busy = true; msg = '';
+  try {
+    const sent = t.visits.filter(v => v.dirty).map(v => ({ ...v, dirty: undefined })), cfg = t.cfgDirty ? { name: t.name, info: t.info, boxes: t.boxes, cfgAt: t.cfgAt } : null;
+    const j = await call(t.conn, { action: 'sync', trail: id, visits: sent, config: cfg });
+    for (const v of sent) { const m = t.visits.find(x => x.id === v.id); if (m && m.updated === v.updated) delete m.dirty; }
+    if (cfg && t.cfgAt === cfg.cfgAt) delete t.cfgDirty;
+    for (const v of j.visits) { const i = t.visits.findIndex(x => x.id === v.id); if (i < 0) t.visits.push(v); else if (!t.visits[i].dirty) t.visits[i] = v; }
+    if (j.config && !t.cfgDirty && (j.config.cfgAt || 0) >= (t.cfgAt || 0)) Object.assign(t, j.config);
+    t.synced = Date.now(); if (loud) toast('Up to date with the shared sheet.');
+  } catch (e) { msg = e.message === 'Failed to fetch' || e.name === 'SyntaxError' ? "Couldn't reach the shared sheet. Checks are safe on this phone." : e.message; if (loud) toast(msg); }
+  busy = false; save(); if (['home', 'visits', 'report'].includes(view)) render();
+}
+
+/* ---- drawing helpers ---- */
+const chips = (path, val, opts, multi, cls = 'chips') => `<div class="${cls}" role="group">${opts.map(([v, l]) => `<button type="button" id="${esc(path + '-' + v)}" data-set="${path}" data-val='${esc(JSON.stringify(v))}' ${multi ? 'data-multi' : ''} aria-pressed="${multi ? (val || []).includes(v) : val === v}">${esc(l)}</button>`).join('')}</div>`;
+const field = (l, html, hint) => `<div><span class="lab">${l}${hint ? ` <span class="hint">${hint}</span>` : ''}</span>${html}</div>`;
+const nums = (path, val, from, to, u) => chips(path, val, [...Array(to - from + 1).keys()].map(i => [i + from, String(i + from)]).concat(u ? [['u', u]] : []));
+const input = (path, val, attrs = '') => `<input id="${path}" data-in="${path}" value="${esc(val)}" ${attrs}>`;
+function boxArt(n) {
+  const c = n && n.checks[n.checks.length - 1], st = c ? c.status : 'empty', k = c && (st === 'young' ? c.live : st === 'eggs' ? c.eggs : 0), cnt = isNum(k) ? Math.min(k, 7) : 0;
+  const x = i => 48 - (cnt - 1) * 4.5 + i * 9;
+  return `<svg width="96" height="134" viewBox="0 0 96 134" aria-hidden="true"><path d="M45 84h6v50h-6z" fill="#c9d1d6"/><path d="M49 84h2v50h-2z" fill="#8f9aa1"/><path d="M39 100h18v34H39z" fill="#e8ecee"/><path d="M50 100h7v34h-7z" fill="#aeb8be"/><path d="M22 22h52v66H22z" fill="var(--wood)"/><path d="M62 22h12v66H62z" fill="var(--wood2)"/><path d="M14 14 78 9l4 13H14z" fill="var(--roof)"/><path d="M14 22h68v4H14z" fill="#4d2f17"/><path d="M36 34h24v24H36z" fill="#a97643"/><circle cx="48" cy="46" r="9" fill="#20150e"/>${st === 'nest' ? '<path d="M30 80l34-6M31 74l33 7M34 84l28-11M30 77h35" stroke="#f0d79a" stroke-width="2.4" stroke-linecap="round"/>' : ''}${st === 'closed' ? '<path d="M40 47q8-9 16 0" fill="none" stroke="#6bb0f0" stroke-width="4" stroke-linecap="round"/>' : ''}${[...Array(cnt)].map((_, i) => st === 'eggs' ? `<ellipse cx="${x(i)}" cy="75" rx="4" ry="5.4" fill="#bfe0f7"/>` : `<path d="M${x(i) - 4} 80v-5l4-7 4 7v5z" fill="#ffc05c"/>`).join('')}</svg>`;
+}
+const boxLine = n => { if (!n) return 'No nest'; const c = n.checks[n.checks.length - 1], w = lab(SPECIES, nestSpecies(n).species).replace('Not sure yet', 'Unknown'); return { nest: 'Nest started', eggs: c.eggs === 'u' ? 'Eggs' : c.eggs + (c.eggs === 1 ? ' egg' : ' eggs'), young: c.live === 'u' ? 'Young' : c.live + ' young', closed: 'Left closed' }[c.status] + `<br>${esc(w)}`; };
+const head = (title, back, more = '') => `<div class="top"><div class="wrap">${back ? `<button class="plain" data-act="${back}">Back</button>` : ''}<h1 tabindex="-1">${esc(title)}</h1>${more}</div></div>`;
+
+/* ---- home ---- */
+function home() {
+  const t = T();
+  if (!t) return `<div class="top"><div class="wrap stack"><h1>Nest box log</h1><p>Weekly nest box checks that finish the VBS form for you.</p><div class="trail">${[null, { checks: [{ status: 'nest' }] }, { checks: [{ status: 'eggs', eggs: 5 }] }, { checks: [{ status: 'young', live: 4 }] }].map(n => `<span style="flex:0 0 96px">${boxArt(n)}</span>`).join('')}</div></div><div class="grass"></div></div><main class="wrap stack">${hosted ? '' : `<div class="panel"><h2>Join a trail</h2>${field('Link from your trail lead', '<input id="jl" autocomplete="off" placeholder="Paste the link here">')}<button class="go" data-act="join">Join</button></div>`}<div class="panel"><h2>Set up a new trail</h2>${field('Trail name', '<input id="nt" autocomplete="off">')}${field('Number of boxes', '<input id="nn" type="number" inputmode="numeric" min="1" max="30" value="5">')}<button class="go" data-act="create">Create trail</button></div><button data-act="example">Look at an example season</button></main>`;
+  const vs = live(t), ex = isEx(), at = ex ? '9999' : today(), last = vs[vs.length - 1], n = t.visits.filter(v => v.dirty).length;
+  const unsent = t.conn ? (n ? `${n} check${n > 1 ? 's' : ''} waiting to send.` : t.synced ? 'Everything is in the shared sheet.' : 'Not sent yet.') : ex ? '' : 'Saved on this phone only.';
+  return `<div class="top"><div class="wrap"><h1>${esc(t.name)}</h1><p style="margin-top:6px">${last ? `Last checked ${short(last.date)}` : 'No checks yet'}</p><div class="trail">${t.boxes.map(b => { const a = activeNest(vs, b.id, at); return `<button data-act="box" data-id="${b.id}" id="box-${b.id}">${boxArt(a)}<span>Box ${esc(b.name)}<br><small>${boxLine(a)}</small></span></button>`; }).join('')}</div></div><div class="grass"></div></div>
+<main class="wrap stack">${ex ? `<p class="hint">Example built from Barcroft Park's 2026 records. Some dates and outcomes are estimates. ${S.cur === 'example-july' ? 'Try the August 1 check here, or switch trails to see the finished season.' : ''}</p>` : ''}${!storeOk ? '<div class="err">This browser is blocking saved data. Checks will be lost when the page closes. Turn off private browsing.</div>' : ''}
+<button class="go" data-act="start" style="min-height:60px;font-size:20px">${S.draft && S.draft.trail === S.cur ? 'Continue unfinished check' : "Start today's check"}</button>
+${unsent || msg ? `<div class="row" style="justify-content:space-between"><span class="${n || msg ? 'bad' : 'hint'}">${esc(msg || unsent)}</span>${t.conn ? '<button data-act="sync">Send and refresh</button>' : ''}</div>` : ''}
+<div class="list"><button data-act="visits">Past checks <span class="hint">${vs.length}</span></button><button data-act="report">VBS annual report</button><button data-act="setup">Trail setup</button><button data-act="switch">Switch or add a trail</button></div></main>`;
+}
+function boxView() {
+  const t = T(), b = t.boxes.find(x => x.id === openBox), ns = nestsIn(live(t), b.id).reverse();
+  return head('Box ' + b.name, 'home') + `<main class="wrap stack">${ns.length ? ns.map(n => { const r = n.result; return `<section class="panel" style="gap:8px"><h2>${esc(spName(r || nestSpecies(n)))}</h2><p>${r ? esc(lab(OUTCOMES, r.outcome)) + (r.outcome === 'noeggs' ? '' : `. ${r.eggs === 'u' ? 'Unknown' : r.eggs} eggs, ${r.hatched === 'u' ? 'unknown' : r.hatched} hatched, ${r.fledged === 'u' ? 'unknown' : r.fledged} fledged.`) : 'Still active'}</p><p class="hint">${n.checks.map(c => `${short(c.date)}: ${c.status === 'eggs' ? (c.eggs === 'u' ? 'eggs' : c.eggs + ' eggs') : c.status === 'young' ? (c.live === 'u' ? 'young' : c.live + ' young') : c.status === 'closed' ? 'left closed' : 'nest'}`).join(', ')}${r ? `, ended by ${short(n.ended)}` : ''}</p>${r && r.details ? `<p>${esc(r.details)}</p>` : ''}</section>`; }).join('') : '<p>No nests recorded in this box.</p>'}</main>`;
+}
+
+/* ---- weekly check ---- */
+const D = () => S.draft;
+const prior = b => activeNest(live(T()), b, D().date, D().id);
+function start(v) {
+  if (v) S.draft = { ...JSON.parse(JSON.stringify(v)), trail: S.cur, i: 0, editing: true };
+  else if (!D() || D().trail !== S.cur) S.draft = { id: uid(), trail: S.cur, date: isEx() ? '2026-08-01' : today(), time: clock(), observer: S.me, weather: '', comment: '', checks: {}, i: -1 };
+  tries = false; view = 'check'; save();
+}
+function resultForm(k, r, title, note) {
+  const p = k + '.', how = [['seen', 'Seen'], ['est', 'Estimated'], ['unk', 'Unknown']];
+  const dt = (f, l) => field(l, `<div class="stack" style="gap:8px">${chips(p + f + 'How', r[f + 'How'], how)}${r[f + 'How'] === 'unk' ? '' : input(p + f, r[f], `type="date" max="${D().date}" aria-label="${l}"`)}</div>`);
+  const eggs = r.outcome && r.outcome !== 'noeggs';
+  return `<section class="panel"><div><h2>${title}</h2><p class="hint">${note}</p></div>${field('How did it end?', chips(p + 'outcome', r.outcome, OUTCOMES))}${field('Species', chips(p + 'species', r.species, SPECIES))}${r.species === 'ON' ? field('Which bird?', input(p + 'sname', r.sname)) : ''}
+${eggs ? field('Eggs laid', nums(p + 'eggs', r.eggs, 0, 9, 'Unknown')) + field('Eggs that hatched', nums(p + 'hatched', r.hatched, 0, 9, 'Unknown')) + field('Young that fledged', nums(p + 'fledged', r.fledged, 0, 9, 'Unknown')) + dt('firstEgg', 'First egg') + (r.hatched !== 0 && r.hatched != null ? dt('hatch', 'First hatch') : '') + (r.fledged !== 0 && r.fledged != null ? dt('fledge', 'Fledged') : '') : ''}
+${field('What disrupted it?', chips(p + 'disr', r.disr, [['none', 'Nothing seen'], ...DISRUPTORS], 1), 'all that apply')}${r.outcome ? field('What was lost?', chips(p + 'eff', r.eff, EFFECTS, 1), 'all that apply') : ''}
+${field('Details for VBS', `<textarea id="${p}details" data-in="${p}details">${esc(r.details)}</textarea>`, 'required for takeovers and other causes')}</section>`;
+}
+function checkView() {
+  const d = D(), t = T(), last = t.boxes.length;
+  const pager = `<nav class="pager" aria-label="Boxes">${t.boxes.map((b, i) => { const c = d.checks[b.id]; return `<button data-act="goto" data-i="${i}" id="pg${i}" aria-label="Box ${esc(b.name)}" ${i === d.i ? 'aria-current="step"' : ''} class="${c && c.done ? 'ok' : ''}">${esc(b.name)}</button>`; }).join('')}</nav>`;
+  if (d.i < 0) return head(d.editing ? 'Edit check' : 'New check', 'leave') + `<main class="wrap stack"><div class="two">${field('Date', input('@date', d.date, `type="date" max="${isEx() ? '' : today()}"`))}${field('Time', input('@time', d.time, 'type="time"'))}</div>${field('Your name', input('@observer', d.observer, 'autocomplete="name"'))}${field('Weather and trail notes', `<textarea id="@comment" data-in="@comment">${esc(d.comment)}</textarea>`, 'optional')}${tries ? errs(headErrs()) : ''}</main><div class="bar"><div class="wrap"><button class="go" data-act="next">Go to Box ${esc(t.boxes[0].name)}</button></div></div>`;
+  if (d.i >= last) {
+    const skipped = t.boxes.filter(b => d.checks[b.id].status === 'skip').length;
+    return head('Check complete', 'prev', pager) + `<main class="wrap stack"><p>${esc(d.observer)}, ${short(d.date)}</p><div class="list">${t.boxes.map((b, i) => { const c = d.checks[b.id]; return `<button data-act="goto" data-i="${i}"><span><b>Box ${esc(b.name)}</b><br><span class="hint">${lab(STATUS, c.status)}${c.status === 'eggs' ? `: ${c.eggs === 'u' ? 'uncounted' : c.eggs}` : c.status === 'young' ? `: ${c.live === 'u' ? 'uncounted' : c.live}` : ''}${c.prior ? '. Earlier nest finished' : ''}${c.today ? '. Nest ended' : ''}</span></span><span class="hint">Edit</span></button>`; }).join('')}</div>${skipped ? `<p class="bad">${skipped} box${skipped > 1 ? 'es' : ''} not checked.</p>` : ''}</main><div class="bar"><div class="wrap"><button data-act="prev">Back</button><button class="go" data-act="finish">Save check</button></div></div>`;
+  }
+  const b = t.boxes[d.i], c = d.checks[b.id] || {}, pr = prior(b.id), act = ACTIVE.includes(c.status), pl = pr && pr.checks[pr.checks.length - 1], x = tries ? checkBox(c, pr, d.date) : null;
+  const pname = pr && nestSpecies(pr).species !== 'US' ? spName(nestSpecies(pr)) : 'earlier';
+  const old = pl && ['7', '10', '13'].includes(pl.age) && pl.status === 'young' && c.status !== 'closed' && (+pl.age + gap(pl.date, d.date)) >= 11;
+  let h = head('Box ' + b.name, 'prev', pager) + `<main class="wrap stack">${pl ? `<p>Last nest record, ${short(pl.date)}: <b>${esc(spName(nestSpecies(pr)))}</b>, ${{ nest: 'nest with no eggs', eggs: pl.eggs === 'u' ? 'eggs' : pl.eggs + ' eggs', young: (pl.live === 'u' ? '' : pl.live + ' ') + 'young, ' + lab(AGES, pl.age).toLowerCase(), closed: 'left closed' }[pl.status]}.</p>` : ''}${old ? '<p class="warn">Young may be 11 days or older. Opening the box can make them jump too early. Watch from a distance and choose "Active, left closed".</p>' : ''}
+${field("What's in the box now?", chips('status', c.status, STATUS, 0, 'pick'))}`;
+  if (pr && mustAsk(c, pr)) h += field('Is this the same nest as last time?', chips('same', c.same, [[true, 'Same nest'], [false, 'New nest']]));
+  if (c.prior) h += resultForm('prior', c.prior, `How the ${esc(pname)} nest ended`, 'Filled in from past checks. Correct anything that is wrong.');
+  if (act) {
+    h += field('Species', chips('species', c.species, SPECIES)); if (c.species === 'ON') h += field('Which bird?', input('sname', c.sname));
+    if (c.status === 'eggs') h += field('Eggs', nums('eggs', c.eggs, 1, 9, "Couldn't count"));
+    if (c.status === 'young') h += field('Live young', nums('live', c.live, 0, 9, "Couldn't count")) + field('Dead young', nums('dead', c.dead, 0, 9)) + field('Eggs not hatched', nums('eggs', c.eggs, 0, 9, "Couldn't tell")) + field('Age of young', chips('age', c.age, AGES));
+    if (c.status === 'young' && ['10', '13'].includes(c.age)) h += '<p class="warn">Leave this box closed at the next visit so the young don\'t jump early.</p>';
+    if (c.today) h += resultForm('today', c.today, 'How this nest ended today', 'For a nest that failed, was taken over or was removed on this visit.') + '<button class="plain" data-act="untoday">This nest is still active</button>';
+    else h += `<div class="row">${pr && c.same !== false && !mustAsk(c, pr) ? '<button data-act="newnest">This is a new nest</button>' : ''}<button data-act="ended">This nest ended or was removed today</button></div>`;
+  }
+  if (c.status && c.status !== 'skip') h += field('Notes for next week', `<textarea id="note" data-in="note">${esc(c.note)}</textarea>`, 'optional');
+  if (x) h += errs(x.err) + x.warn.map((w, i) => `<label class="warn"><input type="checkbox" id="w${i}" data-ok="${esc(w)}" ${(c.ok || []).includes(w) ? 'checked' : ''}><span><b>Please check</b>${esc(w)} Tick if your answers are right.</span></label>`).join('');
+  return h + `</main><div class="bar"><div class="wrap"><button data-act="prev">Back</button><button class="go" data-act="next">${d.i + 1 < last ? 'Next: Box ' + esc(t.boxes[d.i + 1].name) : 'Review'}</button></div></div>`;
+}
+const errs = l => l.length ? `<div class="err" id="errs" tabindex="-1"><b>Before you go on</b><ul>${l.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : '';
+const headErrs = () => { const d = D(), e = []; if (!validDate(d.date)) e.push('Enter the date.'); else if (d.date > today() && S.cur !== 'example') e.push('The date is in the future.'); if (!d.observer.trim()) e.push('Enter your name.'); if (live(T()).some(v => v.date === d.date && v.id !== d.id && (v.time || '') === (d.time || ''))) e.push('There is already a check for this date and time. Edit it from Past checks.'); return e; };
+/* Keep follow-up answers in step with the main ones */
+function settle(b, c) {
+  const pr = prior(b), act = ACTIVE.includes(c.status);
+  if (!pr || c.status === 'skip' || !c.status) delete c.prior;
+  else if (!act || c.same === false) c.prior = c.prior || suggest(pr, D().date);
+  else delete c.prior;
+  if (!act) { delete c.today; ['species', 'eggs', 'live', 'dead', 'age', 'same'].forEach(k => delete c[k]); }
+  else {
+    if (c.status !== 'young') ['live', 'dead', 'age'].forEach(k => delete c[k]);
+    if (c.status === 'nest') c.eggs = 0; else if (c.status === 'closed') delete c.eggs;
+    if (pr && !c.species && c.same !== false) { const s = nestSpecies(pr); c.species = s.species; c.sname = s.sname; }
+    if (pr && c.same != null && c.same !== false && !mustAsk(c, pr)) delete c.same;
+  }
+}
+function set(path, val, multi) {
+  const d = D(); if (path[0] === '@') { d[path.slice(1)] = val; if (path === '@observer') S.me = val; return; }
+  const b = T().boxes[d.i].id, c = d.checks[b] = d.checks[b] || {}, ks = path.split('.'), k = ks.pop(), o = ks.length ? c[ks[0]] : c; c.done = false;
+  if (multi) { let a = o[k] || []; a = a.includes(val) ? a.filter(x => x !== val) : val === 'none' ? ['none'] : [...a.filter(x => x !== 'none'), val]; o[k] = a; }
+  else {
+    if (k === 'status' && c.status !== val) { ['same', 'eggs'].forEach(q => delete c[q]); }
+    if (!ks.length && k === 'same' && val === false) { delete c.species; }
+    o[k] = val;
+    if (k === 'outcome') { if (val === 'failed') o.fledged = 0; if (val === 'noeggs') { o.eggs = o.hatched = o.fledged = 0; } else if (o.eggs === 0) { o.eggs = o.hatched = null; if (val !== 'failed') o.fledged = null; } if (val !== 'failed' && val !== 'noeggs' && o.fledged === 0) o.fledged = null; }
+  }
+  if (!ks.length) settle(b, c);
+}
+function step(to) {
+  const d = D(), t = T();
+  if (d.i < 0) { tries = true; if (headErrs().length) return render('#errs'); }
+  else if (d.i < t.boxes.length && to > d.i) {
+    const b = t.boxes[d.i].id, c = d.checks[b] = d.checks[b] || {}; tries = true;
+    const x = checkBox(c, prior(b), d.date); if (x.err.length) return render('#errs');
+    if (x.warn.some(w => !(c.ok || []).includes(w))) return render('.warn input:not(:checked)');
+    c.done = true;
+  }
+  if (to > d.i + 1) { const miss = t.boxes.findIndex((b, i) => i < to && !(d.checks[b.id] || {}).done); if (miss >= 0) to = Math.min(to, miss); }
+  d.i = to; tries = false; save(); render(); scrollTo(0, 0); $('h1').focus({ preventScroll: true });
+}
+function finish() {
+  const d = D(), t = T(), miss = t.boxes.findIndex(b => { const c = d.checks[b.id], x = checkBox(c, prior(b.id), d.date); return x.err.length || x.warn.some(w => !((c && c.ok) || []).includes(w)); });
+  if (miss >= 0) { d.i = miss; tries = true; return render('#errs, .warn'); }
+  const v = { id: d.id, date: d.date, time: d.time, observer: d.observer.trim(), comment: d.comment, checks: d.checks, updated: Date.now(), dirty: true };
+  const i = t.visits.findIndex(x => x.id === v.id); if (i < 0) t.visits.push(v); else t.visits[i] = v;
+  delete S.draft; view = 'home'; save(); render(); scrollTo(0, 0); toast(storeOk ? 'Check saved.' : 'Not saved: this browser is blocking storage.'); sync();
+}
+
+/* ---- past checks, report, setup ---- */
+const visitsView = () => head('Past checks', 'home') + `<main class="wrap stack">${live(T()).length ? `<div class="list">${live(T()).reverse().map(v => `<div><button class="plain" style="text-align:left" data-act="edit" data-id="${v.id}">${v.date} ${esc(v.time || '')}<br><span class="hint">${esc(v.observer)}${v.dirty && T().conn ? ', waiting to send' : ''}</span></button><button class="plain bad" data-act="del" data-id="${v.id}">Delete</button></div>`).join('')}</div>` : '<p>No checks yet.</p>'}</main>`;
+function reportView() {
+  const t = T(), ys = [...new Set([...live(t).map(v => +v.date.slice(0, 4)), +today().slice(0, 4)])].sort().reverse(); if (!ys.includes(year)) year = ys.length > 1 && !live(t).some(v => v.date.startsWith(ys[0])) ? ys[1] : ys[0];
+  const s = season(t, year), G = [['BB', 'Bluebird'], ['C', 'Chickadee'], ['TS', 'Tree Swallow'], ['HW', 'House Wren'], ['O', 'Other native']], cols = ['First egg', 'First hatch', 'First fledge', 'Last fledge'], dis = [...DISRUPTORS, ...EFFECTS].map(([, l], i) => [l, s.rows.reduce((a, r) => a + [...r.disr, ...r.eff][i], 0)]).filter(x => x[1]);
+  return head('VBS annual report', 'home') + `<main class="wrap stack">${field('Season', `<select id="yr" data-year>${ys.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select>`)}
+<section><h2>Nests with at least one egg</h2><div class="scroll"><table><thead><tr><th>Species</th><th>Nests</th><th>Eggs</th><th>Hatched</th><th>Fledged</th></tr></thead><tbody>${G.map(([g, l]) => `<tr><td>${l}</td>${s.totals[g].map(n => `<td>${n}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>
+<section><h2>Season dates</h2><div class="scroll"><table><thead><tr><th>Species</th>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${[['Bluebird', s.bb], [s.next === 'N/A' ? 'Next most common' : esc(s.next), s.nextDates]].map(([l, a]) => `<tr><td>${l}</td>${a.map(x => `<td>${validDate(x) ? short(x) : 'N/A'}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>
+<section><h2>Disruptions and losses</h2><p>${dis.length ? dis.map(([l, n]) => `${l}: ${n}`).join('. ') + '.' : 'None recorded.'}</p></section>
+${s.flags.length ? `<section class="err"><h3>Check before sending (${s.flags.length})</h3><ul>${s.flags.map(f => `<li>${esc(f)}</li>`).join('')}</ul></section>` : `<p style="color:var(--good)">${s.nests.length ? 'Nothing left to check.' : 'No nests recorded this season.'}</p>`}
+<button class="go" data-act="vbs">Download the filled-in VBS trail form</button><button data-act="county">Copy the totals row for the county form</button><button data-act="csv">Download all checks (CSV)</button></main>`;
+}
+function setupView() {
+  const t = T(), I = t.info, f = (k, l, a = '') => field(l, `<input id="inf-${k}" data-info="${k}" value="${esc(I[k])}" ${a}>`), yn = (k, l) => field(l, `<select id="inf-${k}" data-info="${k}"><option></option>${['Yes', 'No'].map(o => `<option ${I[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>`);
+  return head('Trail setup', 'home') + `<main class="wrap stack"><section class="stack"><h2>Trail details for VBS</h2>${field('Trail name', `<input id="tname" data-tname value="${esc(t.name)}">`)}<div class="two">${f('county', 'County or city')}${f('address', 'Trail address')}${f('lead', 'Trail lead')}${f('email', 'Lead email', 'type="email"')}${f('phone', 'Lead phone', 'type="tel"')}${yn('vbs', 'VBS member?')}${yn('nabs', 'NABS member?')}</div>${field('Trail-wide notes', `<textarea id="inf-notes" data-info="notes">${esc(I.notes)}</textarea>`)}</section>
+<section class="stack"><h2>Boxes</h2><p class="hint">Set these once. They carry over every year.</p>${t.boxes.map((b, i) => `<details class="panel" ${openBox === b.id ? 'open' : ''} data-b="${b.id}"><summary><b>Box ${esc(b.name)}</b></summary><div class="stack" style="margin-top:16px">${field('Box number or name', `<input id="bn-${b.id}" data-bname="${b.id}" value="${esc(b.name)}">`)}${TRAITS.map(([k, l, m, o]) => field(l, `<div class="chips">${o.map(([v, x]) => `<button id="tr-${b.id}-${k}-${v}" data-trait="${k}" data-v="${v}" data-b="${b.id}" aria-pressed="${[].concat(b[k] || []).includes(v)}">${esc(x)}</button>`).join('')}</div>`)).join('')}${field('Comments for VBS', `<textarea id="bx-${b.id}" data-bnote="${b.id}">${esc(b.note)}</textarea>`, 'needed for any "Other"; include repairs')}<div class="row">${t.boxes.length > 1 ? `<button data-act="copybox" data-id="${b.id}">Copy these answers to every box</button>` : ''}<button class="plain bad" data-act="rmbox" data-id="${b.id}">Remove box</button></div></div></details>`).join('')}${t.boxes.length < 30 ? '<button data-act="addbox">Add a box</button>' : ''}</section>
+<section class="stack"><h2>Shared Google Sheet</h2>${hosted ? '<p class="hint">This preview can\'t reach a Google Sheet. Host the app on your site to connect it.</p>' : isEx() ? '<p class="hint">The example can\'t be connected. Create your own trail first.</p>' : `<p class="hint">Connect a sheet so every monitor sees the same record.</p>${field('Web app address', `<input id="cu" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(t.conn && t.conn.url)}">`)}${field('Trail passcode', `<input id="ck" autocomplete="off" value="${esc(t.conn && t.conn.key)}">`)}<button class="go" data-act="connect">${t.conn ? 'Reconnect' : 'Connect'}</button>${t.conn ? '<button data-act="invite">Copy the link for monitors</button><p class="hint">Anyone with this link can read and add checks. Share it only with monitors.</p>' : ''}`}</section>
+<section class="stack"><h2>Backup</h2><div class="row"><button data-act="backup">Download backup</button><button data-act="restore">Restore a backup</button><input id="file" type="file" accept=".json,application/json" hidden></div><button class="plain bad" style="justify-self:start" data-act="rmtrail">Remove this trail from this phone</button></section></main>`;
+}
+const switchView = () => head('Trails', S.cur ? 'home' : '') + `<main class="wrap stack"><div class="list">${Object.entries(S.trails).map(([id, t]) => `<button data-act="use" data-id="${esc(id)}">${esc(t.name)}<span class="hint">${live(t).length} checks</span></button>`).join('')}</div><button data-act="fresh">Set up another trail</button>${S.trails['example-july'] ? '' : '<button data-act="example">Look at an example season</button>'}</main>`;
+
+const views = { home, box: boxView, check: checkView, visits: visitsView, report: reportView, setup: setupView, switch: switchView };
+function render(focus) {
+  const id = document.activeElement && document.activeElement.id, y = scrollY, px = $('.pager') && $('.pager').scrollLeft;
+  if (view !== 'home' && view !== 'switch' && !T()) view = 'home'; if (view === 'check' && !D()) view = 'home';
+  app.innerHTML = views[view](); scrollTo(0, y); if (px) $('.pager') && ($('.pager').scrollLeft = px);
+  const el = focus ? $(focus) : id && document.getElementById(id); if (el) { el.focus({ preventScroll: !focus }); if (focus) el.scrollIntoView({ block: 'center' }); }
+}
+const go = v => { view = v; tries = false; render(); scrollTo(0, 0); };
+
+/* ---- files ---- */
+async function give(name, blob) {
+  if (hosted) { try { const d = await window.claude.use('downloads'); if (!d) return toast('Downloads are not available in this preview.'); await d.save({ filename: name, data: blob }); } catch (e) { toast('Download cancelled.'); } return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
+}
+const copy = async (t, done) => { try { await navigator.clipboard.writeText(t); toast(done); } catch (e) { const d = $('#dlg'); d.innerHTML = `<div class="stack"><h2>Copy this text</h2><textarea readonly rows="6">${esc(t)}</textarea><button class="go">Done</button></div>`; d.querySelector('button').onclick = () => d.close(); d.onclick = null; d.showModal(); d.querySelector('textarea').select(); } };
+function csv(t) {
+  const q = v => { let s = Array.isArray(v) ? v.join('; ') : String(v ?? ''); if (/^[=+\-@\t]/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const R = ['species', 'outcome', 'eggs', 'hatched', 'fledged', 'firstEgg', 'firstEggHow', 'hatch', 'hatchHow', 'fledge', 'fledgeHow', 'disr', 'eff', 'details'];
+  const rows = [['date', 'time', 'observer', 'box', 'status', 'species', 'eggs', 'live_young', 'dead_young', 'age', 'notes', 'trail_notes', ...R.map(k => 'ended_nest_' + k)]];
+  for (const v of live(t)) for (const b of t.boxes) { const c = v.checks[b.id]; if (!c) continue; const res = [c.prior, c.today].filter(Boolean); (res.length ? res : [{}]).forEach(r => rows.push([v.date, v.time, v.observer, b.name, lab(STATUS, c.status), c.species ? spName(c) : '', c.eggs, c.live, c.dead, lab(AGES, c.age), c.note, v.comment, ...R.map(k => k === 'species' && r.species ? spName(r) : r[k])])); }
+  return rows.map(r => r.map(q).join(',')).join('\r\n');
+}
+const fileBase = () => idFor(T().name) + '-' + year;
+const touchCfg = () => { const t = T(); t.cfgAt = Date.now(); t.cfgDirty = true; save(); };
+const b64 = s => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), unb64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
+
+const acts = {
+  home: () => go('home'), visits: () => go('visits'), report: () => go('report'), setup: () => { openBox = null; go('setup'); }, switch: () => go('switch'),
+  box: e => { openBox = e.dataset.id; go('box'); }, sync: () => sync(true),
+  example: () => { loadExample(); save(); go('home'); }, fresh: () => { S.cur = null; go('home'); }, use: e => { S.cur = e.dataset.id; msg = ''; save(); go('home'); sync(); },
+  join: () => { const h = $('#jl').value.trim().split('#join=')[1]; if (!h) return toast('Paste the whole link, including the part after #join.'); location.hash = '#join=' + h; },
+  create: () => { const n = $('#nt').value.trim(), k = Math.min(30, Math.max(1, +$('#nn').value || 1)), id = idFor(n); if (!n) return toast('Enter a trail name.'); if (S.trails[id]) return toast('That trail is already on this phone.'); S.trails[id] = newTrail(n, k); S.cur = id; touchCfg(); openBox = 'b1'; go('setup'); },
+  start: async () => { if (!T().boxes.length) return toast('Still loading this trail. Connect to the internet, then press Send and refresh.'); if (D() && D().trail !== S.cur && !await ask('Unfinished check', 'There is an unfinished check for another trail on this phone. Discard it?', 'Discard')) return; if (D() && D().trail !== S.cur) delete S.draft; start(); render(); scrollTo(0, 0); },
+  leave: () => { save(); go('home'); }, prev: () => { const d = D(); if (d.i <= -1) return go('home'); d.i--; tries = false; save(); render(); scrollTo(0, 0); },
+  next: () => step(D().i + 1), goto: e => { const i = +e.dataset.i; if (D().i < 0) return step(0); step(i); }, finish,
+  newnest: () => { set('same', false); save(); render(); }, ended: () => { const c = D().checks[T().boxes[D().i].id], pr = c.same === false ? null : prior(T().boxes[D().i].id); c.done = false; c.today = suggest({ checks: [...(pr ? pr.checks : []), { ...c, date: D().date }] }, D().date); if (!c.today.species || c.today.species === 'US' && !c.species) c.today.species = c.species || 'US'; save(); render(); },
+  untoday: () => { delete D().checks[T().boxes[D().i].id].today; save(); render(); },
+  edit: async e => { if (D() && !D().editing && !await ask('Unfinished check', 'Opening this check discards the unfinished one.', 'Discard and open')) return; start(T().visits.find(v => v.id === e.dataset.id)); render(); scrollTo(0, 0); },
+  del: async e => { const v = T().visits.find(x => x.id === e.dataset.id); if (!await ask('Delete this check?', `${v.date}, ${v.observer}. This removes it for every monitor.`, 'Delete')) return; v.deleted = true; v.updated = Date.now(); v.dirty = true; save(); render(); sync(); },
+  vbs: () => { try { give(`VBS Trail Annual Summary ${fileBase()}.xlsx`, vbsWorkbook(T(), season(T(), year))); } catch (e) { toast(e.message); } },
+  county: () => copy(countyRow(T(), season(T(), year)), 'Copied. Paste into column A of the county form.'), csv: () => give(`nest-checks-${fileBase()}.csv`, new Blob(['\ufeff' + csv(T())], { type: 'text/csv' })),
+  addbox: () => { const t = T(), n = 1 + Math.max(0, ...t.boxes.map(b => +b.id.slice(1))); t.boxes.push({ id: 'b' + n, name: String(n) }); openBox = 'b' + n; touchCfg(); render(); },
+  rmbox: async e => { const t = T(), b = t.boxes.find(x => x.id === e.dataset.id); if (t.boxes.length < 2) return toast('A trail needs at least one box.'); if (!await ask(`Remove Box ${b.name}?`, 'Its past checks will no longer appear in reports, including past years.', 'Remove')) return; t.boxes = t.boxes.filter(x => x !== b); delete S.draft; touchCfg(); render(); },
+  copybox: e => { const t = T(), b = t.boxes.find(x => x.id === e.dataset.id); t.boxes.forEach(x => TRAITS.forEach(([k]) => { if (b[k]) x[k] = JSON.parse(JSON.stringify(b[k])); })); touchCfg(); render(); toast('Copied to every box.'); },
+  connect: async () => { const t = T(), url = $('#cu').value.trim(), key = $('#ck').value.trim(); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) return toast('The address should start with https://script.google.com and end in /exec.'); if (!key) return toast('Enter the passcode set in the script.'); toast('Connecting...'); try { const j = await call({ url, key }, { action: 'sync', trail: S.cur, visits: [], config: null }); if (j.config) { Object.assign(t, j.config); delete t.cfgDirty; } t.conn = { url, key }; t.visits.forEach(v => v.dirty = true); save(); await sync(true); render(); } catch (e) { toast(e.name === 'TypeError' || e.name === 'SyntaxError' ? "Couldn't connect. Check that access is set to Anyone." : e.message); } },
+  invite: () => copy(location.href.split('#')[0] + '#join=' + b64(JSON.stringify({ id: S.cur, name: T().name, ...T().conn })), 'Monitor link copied.'),
+  backup: () => { const { conn, ...t } = T(); give(`${idFor(t.name)}-backup.json`, new Blob([JSON.stringify(t)], { type: 'application/json' })); }, restore: () => $('#file').click(),
+  rmtrail: async () => { const t = T(), n = t.visits.filter(v => v.dirty).length; if (!await ask('Remove this trail?', t.conn && !n ? 'It stays in the shared sheet.' : 'Checks that are only on this phone will be deleted. Download a backup first.', 'Remove')) return; delete S.trails[S.cur]; if (D() && D().trail === S.cur) delete S.draft; S.cur = Object.keys(S.trails)[0] || null; save(); go('home'); }
+};
+app.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.act) return acts[b.dataset.act](b);
+  if (b.dataset.set) { const v = JSON.parse(b.dataset.val); set(b.dataset.set, v, 'multi' in b.dataset); save(); return render(); }
+  if (b.dataset.trait) { const x = T().boxes.find(y => y.id === b.dataset.b), k = b.dataset.trait, v = b.dataset.v; openBox = x.id; if (k === 'ctrl') { const a = x[k] || []; x[k] = a.includes(v) ? a.filter(z => z !== v) : [...a, v]; } else x[k] = x[k] === v ? '' : v; touchCfg(); render(); }
+});
+app.addEventListener('input', e => {
+  const x = e.target.dataset, v = e.target.value, box = id => T().boxes.find(b => b.id === id);
+  if (x.in) set(x.in, v); else if (x.info) { T().info[x.info] = v; touchCfg(); } else if ('tname' in x && v.trim()) { T().name = v; touchCfg(); } else if (x.bname && v.trim()) { box(x.bname).name = v.trim(); touchCfg(); } else if (x.bnote) { box(x.bnote).note = v; touchCfg(); }
+  save();
+});
+app.addEventListener('change', async e => {
+  const x = e.target.dataset;
+  if (x.ok) { const c = D().checks[T().boxes[D().i].id]; c.ok = (c.ok || []).filter(w => w !== x.ok); if (e.target.checked) c.ok.push(x.ok); save(); }
+  if ('year' in x) { year = +e.target.value; render(); }
+  if (e.target.id === 'file' && e.target.files[0]) { try { const t = JSON.parse(await e.target.files[0].text()); if (!t.name || !Array.isArray(t.boxes) || !Array.isArray(t.visits)) throw 0; const id = idFor(t.name), old = S.trails[id]; if (old && !await ask('Replace this trail?', `${t.name} is already on this phone. The backup replaces it here.`, 'Replace')) return; t.visits.forEach(v => { v.dirty = true; v.updated = Date.now(); }); S.trails[id] = { ...newTrail(t.name, 1), ...t, conn: old ? old.conn : null }; S.cur = id; save(); go('home'); toast('Backup restored.'); sync(); } catch (_) { toast("That file isn't a nest box backup."); } e.target.value = ''; }
+});
+
+/* ---- start up ---- */
+const boot = () => {
+  if (location.hash.startsWith('#join=')) {
+    try { const j = JSON.parse(unb64(location.hash.slice(6))); if (!/^https:\/\/script\.google\.com\//.test(j.url)) throw 0; const id = String(j.id); S.trails[id] = S.trails[id] || newTrail(String(j.name), 0); S.trails[id].conn = { url: j.url, key: String(j.key) }; S.cur = id; save(); msg = 'Loading the trail.'; } catch (e) { toast("That monitor link isn't complete. Ask your trail lead for a new one."); }
+    history.replaceState(null, '', location.pathname);
+  }
+  if (hosted && !S.cur) { loadExample(); save(); }
+  render(); sync();
+};
+addEventListener('online', () => sync()); addEventListener('hashchange', () => { if (location.hash.startsWith('#join=')) boot(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+if ('serviceWorker' in navigator && !hosted && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (!hosted && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+boot();
+}

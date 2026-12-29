@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nest box log</title>
+<meta name="claude:search" content="A field log for bluebird trail monitors. Pick what is in each nest box, answer a few tap-sized questions, and finish each nest with egg, hatch and fledge totals. It checks answers as they are entered and fills in the Virginia Bluebird Society trail form. Shows the trail as a row of cedar nest boxes on poles.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1c5a9c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#14110f);--ink:light-dark(#2a1f19,#f3ebe4);--soft:light-dark(#6a5a4f,#c0b0a3);--line:light-dark(#d9cec4,#4a3f37);--sky:light-dark(#1c5a9c,#123d6b);--act:light-dark(#1c5a9c,#8fc0f2);--on:light-dark(#fff,#10243a);--tint:light-dark(#f6f0ea,#221c18);--rust:light-dark(#b0431b,#f0a07a);--rustbg:light-dark(#fdeee6,#3a2118);--good:light-dark(#2b6b34,#93cf9a);--wood:#c48f57;--wood2:#9c6a38;--roof:#6d4524}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Avenir Next",Avenir,"Segoe UI",Roboto,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1{font-size:34px;line-height:1.05;font-weight:700}h2{font-size:23px;line-height:1.2}h3{font-size:18px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;min-height:48px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);padding:8px 16px;font-weight:600}
+:focus-visible{outline:3px solid var(--rust);outline-offset:2px}
+.go{background:var(--act);border-color:var(--act);color:var(--on)}.plain{border-color:transparent;background:none;color:var(--act);padding-inline:6px}.bad{color:var(--rust)}
+input,select,textarea{width:100%;min-height:48px;padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg)}
+input[type=checkbox]{width:24px;min-height:24px;height:24px;margin:0;accent-color:var(--act);flex:none}
+textarea{min-height:84px;resize:vertical}label,.lab{display:block;font-weight:600;margin-bottom:6px}
+.hint{color:var(--soft);font-size:15px;font-weight:400}
+.wrap{max-width:760px;margin:0 auto;padding-inline:max(16px,env(safe-area-inset-left)) max(16px,env(safe-area-inset-right))}
+.stack{display:grid;gap:18px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+main{padding-block:24px calc(110px + env(safe-area-inset-bottom))}
+.top{background:var(--sky);color:#fff;padding-top:env(safe-area-inset-top)}.top .wrap{padding-block:18px}.top .plain{color:#fff}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{min-width:48px;padding:8px 14px;font-weight:500}.chips [aria-pressed=true]{background:var(--act);border-color:var(--act);color:var(--on);font-weight:700}
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pick button{min-height:58px;line-height:1.2}
+.bar{position:sticky;bottom:0;background:var(--bg);border-top:1.5px solid var(--line);padding:10px 0 calc(10px + env(safe-area-inset-bottom))}.bar .wrap{display:flex;gap:10px}.bar .go{flex:1}
+.panel{background:var(--tint);border-radius:14px;padding:18px;display:grid;gap:18px}
+.err{background:var(--rustbg);border-radius:12px;padding:14px 16px}.err ul{margin:6px 0 0;padding-left:20px}
+.warn{display:flex;gap:12px;align-items:flex-start;background:var(--rustbg);border-radius:12px;padding:14px 16px;font-weight:400}
+.warn b{display:block}
+.trail{display:flex;overflow-x:auto;gap:2px;justify-content:safe center;margin-top:6px}
+.trail button{flex:0 0 104px;border:0;background:none;color:#fff;padding:0 2px 12px;font-weight:600;line-height:1.25;display:grid;justify-items:center;align-content:start;border-radius:0}
+.trail small{font-size:14px;font-weight:400;opacity:.95}.grass{height:12px;background:#4f7d3a}
+.pager{display:flex;gap:6px;overflow-x:auto;margin-top:12px}.pager button{flex:0 0 auto;min-width:48px;border-color:#ffffff80;background:none;color:#fff;padding:4px 10px}.pager [aria-current]{background:#fff;color:#1c5a9c}.pager .ok::after{content:" \2713"}
+.list{display:grid;border-top:1.5px solid var(--line)}.list>*{border:0;border-bottom:1.5px solid var(--line);border-radius:0;text-align:left;padding:14px 2px;display:flex;gap:12px;justify-content:space-between;align-items:center;background:none}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:right;padding:9px 8px;border-bottom:1.5px solid var(--line);font-variant-numeric:tabular-nums}th:first-child,td:first-child{text-align:left}thead th{font-size:15px;color:var(--soft)}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));margin:auto;max-width:440px;background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:12px;text-align:center;z-index:9}#toast:empty{display:none}
+dialog{border:0;border-radius:16px;padding:22px;max-width:420px;width:calc(100% - 32px);background:var(--bg);color:var(--ink)}dialog::backdrop{background:#0008}
+@media(max-width:480px){body{font-size:16px}h1{font-size:30px}th,td{padding:8px 4px;font-size:14px}thead th{font-size:13px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app"><div class="top"><div class="wrap"><h1>Nest box log</h1></div></div></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="dlg"></dialog>
+<script src="vbs-template.js"></script>
+<script src="logic.js"></script>
+<script src="vbs.js"></script>
+<script src="example.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
