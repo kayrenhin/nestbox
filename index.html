@@ -29,7 +29,8 @@ textarea{min-height:84px;resize:vertical}label,.lab{display:block;font-weight:60
 main{padding-block:24px calc(110px + env(safe-area-inset-bottom))}
 .top{background:var(--sky);color:#fff}
 .crumbs{position:sticky;top:0;z-index:5;background:var(--sky);border-bottom:1.5px solid #ffffff40;padding-top:env(safe-area-inset-top)}.crumbs .wrap{display:flex;overflow-x:auto;align-items:center}.crumbs button{flex:none;display:flex;gap:7px;align-items:center;border:0;background:none;color:#fff;padding:6px 10px;font-weight:600;white-space:nowrap}.crumbs button:first-child{padding-left:0}.crumbs button+button::before{content:"/";opacity:.7;margin-right:9px}
-.card{display:flex;justify-content:space-between;align-items:center;gap:14px;text-align:left;padding:18px;font-weight:400;background:var(--tint);border-radius:14px}.card b{font-size:21px}.card .open{color:var(--act);font-weight:700}
+.card{display:flex;justify-content:space-between;align-items:center;gap:14px;text-align:left;padding:18px;font-weight:400;background:var(--tint);border-radius:14px}.card b{font-size:21px}.card .open{flex:none;color:var(--act);font-weight:700}
+.practice{border:2px dashed var(--wood);background:none}.ex{--sky:light-dark(#6d4524,#4d2f17);--roof:#e3c39a}
 .more summary{cursor:pointer;color:var(--act);font-weight:600;padding:10px 0}.top .wrap{padding-block:18px}.top .plain{color:#fff}
 .chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{min-width:48px;padding:8px 14px;font-weight:500}.chips [aria-pressed=true]{background:var(--act);border-color:var(--act);color:var(--on);font-weight:700}
 .pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pick button{min-height:58px;line-height:1.2}
@@ -57,6 +58,7 @@ dialog{border:0;border-radius:16px;padding:22px;max-width:420px;width:calc(100% 
 <script src="vbs-template.js"></script>
 <script src="logic.js"></script>
 <script src="vbs.js"></script>
+<script src="example.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

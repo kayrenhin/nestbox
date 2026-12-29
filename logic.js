@@ -83,7 +83,8 @@ function suggest(nest, date) {
     if (prev && prev.status === 'eggs') d = Math.max(d, day(prev.date) + (prev.date === ch[fy].date ? 0 : 1));
     r.hatch = fromDay(Math.min(d, day(ch[fy].date))); r.hatchHow = 'est';
     const last = [...ch].reverse().find(c => c.status === 'young' || c.status === 'closed');
-    r.fledge = fromDay(Math.round((day(last.date) + day(date)) / 2)); r.fledgeHow = 'est';
+    /* Halfway between last seen and now, but not before the young could be about 15 days old */
+    r.fledge = fromDay(Math.min(day(date), Math.max(Math.round((day(last.date) + day(date)) / 2), day(r.hatch) + 15))); r.fledgeHow = 'est';
   }
   if (!r.eggs) r.outcome = 'noeggs';
   return r;
