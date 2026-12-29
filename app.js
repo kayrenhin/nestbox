@@ -11,7 +11,7 @@ const hosted = !!window.claude, hasExample = typeof EXAMPLE !== 'undefined';
 let S = { trails: {}, drafts: {}, cur: null, me: '' }, storeOk = true;
 try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { storeOk = false; }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); storeOk = true; } catch (e) { storeOk = false; } };
-let openVisit = null, view = 'home', tries = false, openBox = null, year = null, busy = false, msg = '';
+let offline = null, openVisit = null, view = 'home', tries = false, openBox = null, year = null, busy = false, msg = '';
 const T = () => S.trails[S.cur];
 /* Monitors joined by link. The sheet's script decides this from the passcode, not the phone. */
 const isLead = (t = T()) => { return !t || !t.conn || t.role !== 'monitor'; };
@@ -99,7 +99,8 @@ function home() {
   return `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">Nest box log</h1><p style="margin-top:6px">${fresh ? 'Weekly nest box checks for bluebird trails.' : 'Choose a trail to see its last check or start a new one.'}</p><div class="trail">${heroArt.map(n => `<span style="flex:0 0 84px">${boxArt(n)}</span>`).join('')}</div></div><div class="grass"></div></div>
 <main class="wrap stack">${!storeOk ? '<div class="err">This browser is blocking saved data. Checks will be lost when the page closes. Turn off private browsing.</div>' : ''}${fresh ? '' : `<h2>Trails</h2>${ids.map(card).join('')}`}
 ${wait || msg ? `<div class="row" style="justify-content:space-between"><span class="bad">${esc(msg || plural(wait, 'check') + ' waiting to send.')}</span><button data-act="sync">Send and refresh</button></div>` : ''}
-${hosted ? '' : extra(fresh, 'Join a trail with a link', joinPanel)}${lead || hosted || !ids.some(id => S.trails[id].conn) ? extra(hosted && fresh, lead || hosted ? 'Set up a new trail' : 'Trail leads: set up a new trail', newPanel) : ''}${hasExample ? `<section class="stack" style="gap:10px;margin-top:14px"><h2>Practice</h2><button class="card practice" data-act="example"><span><b>Example Trail</b><br>For training and demos. Nothing entered here reaches a real trail.${S.drafts.example ? '<br><span class="bad">Unfinished practice check</span>' : ''}</span><span class="open">Open</span></button></section>` : ''}</main>`;
+${hosted ? '' : extra(fresh, 'Join a trail with a link', joinPanel)}${lead || hosted || !ids.some(id => S.trails[id].conn) ? extra(hosted && fresh, lead || hosted ? 'Set up a new trail' : 'Trail leads: set up a new trail', newPanel) : ''}${hasExample ? `<section class="stack" style="gap:10px;margin-top:14px"><h2>Practice</h2><button class="card practice" data-act="example"><span><b>Example Trail</b><br>For training and demos. Nothing entered here reaches a real trail.${S.drafts.example ? '<br><span class="bad">Unfinished practice check</span>' : ''}</span><span class="open">Open</span></button></section>` : ''}
+${offline ? `<section style="margin-top:14px" aria-live="polite"><h2>Without signal</h2><p class="${offline.ok === false ? 'bad' : ''}" id="off" style="margin-top:6px">${esc(offline.text)}</p><p class="hint">${offline.code ? `Details: ${esc(offline.code)}. ` : ''}App version 5</p>${offline.ok === false ? '<button data-act="offline" style="margin-top:8px">Try again</button>' : ''}</section>` : ''}</main>`;
 }
 function trailView() {
   const t = T();
@@ -277,6 +278,7 @@ const acts = {
   visit: e => { openVisit = e.dataset.id; go('visit'); }, box: e => { openBox = e.dataset.id; go('box'); }, sync: () => sync(true),
   example: () => { S.cur = 'example'; year = null; if (!T()) loadExample(); save(); go('trail'); },
   example0: () => { loadExample(); save(); go('trail', 'replace'); }, example1: () => { loadExample(true); save(); go('trail', 'replace'); }, example0r: async () => { if (await ask('Start the example over?', 'Practice checks on this phone will be cleared.', 'Start over')) acts.example0(); }, use: e => { year = null; S.cur = e.dataset.id; msg = ''; save(); go('trail'); sync(); },
+  offline: () => { prepareOffline(); render(); },
   join: () => { const h = $('#jl').value.trim().split('#join=')[1]; if (!h) return toast('Paste the whole link, including the part after #join.'); location.hash = '#join=' + h; },
   create: () => { const n = $('#nt').value.trim(), k = Math.min(30, Math.max(1, +$('#nn').value || 1)), id = idFor(n); if (!n) return toast('Enter a trail name.'); if (id === 'example') return toast('That name is kept for practice. Choose another.'); if (S.trails[id]) return toast('That trail is already on this phone.'); const lead = Object.values(S.trails).find(t => t.conn && t.role === 'lead'); S.trails[id] = newTrail(n, k); if (lead) { S.trails[id].conn = { ...lead.conn }; S.trails[id].role = 'lead'; } S.cur = id; touchCfg(); openBox = 'b1'; go('setup'); sync(); },
   start: async () => { if (!T().boxes.length) return toast('Still loading this trail. Connect to the internet, then press Send and refresh.'); start(); },
@@ -314,6 +316,26 @@ app.addEventListener('change', async e => {
   if (e.target.id === 'file' && e.target.files[0]) { try { const t = JSON.parse(await e.target.files[0].text()); if (!t.name || !Array.isArray(t.boxes) || !Array.isArray(t.visits)) throw 0; const id = idFor(t.name), old = S.trails[id]; if (old && !await ask('Replace this trail?', `${t.name} is already on this phone. The backup replaces it here.`, 'Replace')) return; t.visits.forEach(v => { v.dirty = true; v.updated = Date.now(); }); S.trails[id] = { ...newTrail(t.name, 1), ...t, conn: old ? old.conn : null, role: old && old.role }; S.cur = id; save(); go('trail'); toast('Backup restored.'); sync(); } catch (_) { toast("That file isn't a nest box backup."); } e.target.value = ''; }
 });
 
+/* ---- saving the app itself for use without signal ---- */
+async function prepareOffline() {
+  const say = (ok, text, code = '') => { offline = { ok, text, code }; if (view === 'home') render(); };
+  offline = { ok: null, text: 'Saving the app for use without signal. Keep it open.', code: '' };
+  const iPhone = navigator.standalone !== undefined, icon = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  if (!('serviceWorker' in navigator)) return say(false, iPhone ? 'This browser can\'t save the app. Open the page in Safari, not inside Mail, Messages or another app, and turn off Private Browsing.' : 'This browser can\'t save the app. Open the page in Chrome, not inside another app, and turn off Incognito.', 'no-sw');
+  try {
+    const had = navigator.serviceWorker.controller;
+    if (!prepareOffline.on) { prepareOffline.on = true; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && view !== 'check') location.reload(); }); }
+    const reg = await navigator.serviceWorker.register('sw.js'); reg.update().catch(() => {});
+    const done = await Promise.race([navigator.serviceWorker.ready.then(() => true), new Promise(ok => setTimeout(() => ok(false), 25000))]);
+    const kept = done && await caches.match(new URL('./', location.href).href);
+    if (kept) return say(true, icon || !iPhone ? 'Ready to use without signal.' : 'Ready in Safari. Now add it to your home screen and open it from the icon once while online.');
+    say(false, 'The app isn\'t saved on this phone yet. Stay online and try again.', done ? 'no-cache' : 'timeout');
+  } catch (e) {
+    if (!navigator.onLine && navigator.serviceWorker.controller) return say(true, 'Ready to use without signal.');
+    say(false, 'The phone refused to save the app. Check that private browsing is off and that there is free storage, then try again.', `${e.name}: ${e.message}`.slice(0, 160));
+  }
+}
+
 /* ---- start up ---- */
 const boot = () => {
   if (location.hash.startsWith('#join=')) {
@@ -325,7 +347,7 @@ const boot = () => {
 addEventListener('popstate', e => { if (location.hash.startsWith('#join=')) return; const x = e.state || { view: 'home' }; if (view === 'check' && x.view !== 'check') pause(); view = x.view; openVisit = x.openVisit; openBox = x.openBox; if (S.trails[x.cur]) S.cur = x.cur; if (view === 'check' && D() && x.i != null) D().i = x.i; tries = false; render(); scrollTo(0, 0); });
 addEventListener('online', () => sync()); addEventListener('hashchange', () => { if (location.hash.startsWith('#join=')) boot(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
-if ('serviceWorker' in navigator && !hosted && location.protocol.startsWith('http')) { const had = navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && view !== 'check') location.reload(); }); navigator.serviceWorker.register('sw.js').catch(() => {}); }
+if (!hosted) prepareOffline();
 if (!hosted && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 boot();
 }
