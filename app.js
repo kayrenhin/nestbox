@@ -1,5 +1,6 @@
 /* Screens, saving and sending. Season logic is in logic.js; the VBS form is in vbs.js. */
 {
+const APP = 'ARMN Nest Box Monitoring'; /* also in index.html and manifest.webmanifest */
 const KEY = 'nestbox.v1', $ = s => document.querySelector(s), app = $('#app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -8,7 +9,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const hosted = !!window.claude, hasExample = typeof EXAMPLE !== 'undefined';
 
 /* ---- saved state ---- */
-let S = { trails: {}, drafts: {}, cur: null, me: '' }, storeOk = true;
+let S = { trails: {}, drafts: {}, cur: null, me: '', who: '', dev: '' }, storeOk = true;
 try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { storeOk = false; }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); storeOk = true; } catch (e) { storeOk = false; } };
 let offline = null, openVisit = null, view = 'home', tries = false, openBox = null, year = null, busy = false, msg = '';
@@ -20,6 +21,7 @@ for (const id of ['example-july', 'example-full']) delete S.trails[id];
 if (S.draft && S.trails[S.draft.trail]) S.drafts[S.draft.trail] = S.draft; delete S.draft;
 if (S.trails.example && !hasExample) delete S.trails.example;
 if (!S.trails[S.cur]) S.cur = null;
+if (!S.dev) S.dev = uid();
 save();
 const live = t => t.visits.filter(v => !v.deleted).sort(byDate);
 const newTrail = (name, n) => ({ name, info: {}, boxes: Array.from({ length: n }, (_, i) => ({ id: 'b' + (i + 1), name: String(i + 1) })), visits: [], conn: null, cfgAt: 0 });
@@ -34,8 +36,11 @@ function loadExample(full) {
 }
 
 /* ---- sending to the shared Google Sheet ---- */
+/* Sent with every request for the access log: the name given, a random device ID and the kind of device */
+const kind = () => { const u = navigator.userAgent, os = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Macintosh/.test(u) ? 'Mac' : /CrOS/.test(u) ? 'Chromebook' : 'Other'; return os + ', ' + (/Edg/.test(u) ? 'Edge' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'other browser'); };
+const needName = () => !S.who && Object.values(S.trails).some(t => t.conn);
 async function call(conn, body) {
-  const r = await fetch(conn.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: conn.key, ...body }), redirect: 'follow' });
+  const r = await fetch(conn.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: conn.key, who: S.who, dev: S.dev, kind: kind(), ...body }), redirect: 'follow' });
   const j = await r.json(); if (!j.ok) throw new Error(j.error || 'The sheet refused the request.'); return j;
 }
 async function syncOne(id) {
@@ -53,7 +58,7 @@ async function syncOne(id) {
 }
 async function sync(loud) {
   const ids = Object.keys(S.trails).filter(id => { const t = S.trails[id]; return t.conn && (t.boxes.length || id === S.cur || t.visits.some(v => v.dirty)); });
-  if (!ids.length || busy) return;
+  if (!ids.length || busy || needName()) return;
   if (!navigator.onLine) { if (loud) toast('No signal. Checks are saved on this phone and will send later.'); return; }
   busy = true; msg = '';
   for (const id of ids) try { await syncOne(id); } catch (e) { msg = e.message === 'Failed to fetch' || e.name === 'SyntaxError' || e.name === 'TypeError' ? "Couldn't reach the shared sheet. Checks are safe on this phone." : e.message === 'Wrong passcode.' ? (isLead(S.trails[id]) ? 'The passcode for this trail has changed. Update it in Trail setup.' : 'This trail has a new link. Ask your trail lead for it.') : e.message; }
@@ -96,11 +101,11 @@ function home() {
   const card = id => { const t = S.trails[id], vs = live(t), last = vs[vs.length - 1], k = t.boxes.filter(b => activeNest(vs, b.id, '9999')).length;
     return `<button class="card" data-act="use" data-id="${esc(id)}"><span><b>${esc(t.name)}</b><br>${t.boxes.length ? `${plural(t.boxes.length, 'box').replace('boxs', 'boxes')}, ${last ? `last checked ${short(last.date)}` : 'no checks yet'}${k ? `, ${plural(k, 'active nest')}` : ''}` : 'Tap to load this trail'}${S.drafts[id] ? '<br><span class="bad">Unfinished check</span>' : ''}</span><span class="open">Open</span></button>`; };
   const extra = (open, title, html) => open ? html : `<details class="more"><summary>${title}</summary>${html}</details>`;
-  return `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">Nest box log</h1><p style="margin-top:6px">${fresh ? 'Weekly nest box checks for bluebird trails.' : 'Choose a trail to see its last check or start a new one.'}</p><div class="trail">${heroArt.map(n => `<span style="flex:0 0 84px">${boxArt(n)}</span>`).join('')}</div></div><div class="grass"></div></div>
+  return `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">${APP}</h1><p style="margin-top:6px">${fresh ? 'Weekly nest box checks for bluebird trails.' : 'Choose a trail to see its last check or start a new one.'}</p><div class="trail">${heroArt.map(n => `<span style="flex:0 0 84px">${boxArt(n)}</span>`).join('')}</div></div><div class="grass"></div></div>
 <main class="wrap stack">${!storeOk ? '<div class="err">This browser is blocking saved data. Checks will be lost when the page closes. Turn off private browsing.</div>' : ''}${fresh ? '' : `<h2>Trails</h2>${ids.map(card).join('')}`}
 ${wait || msg ? `<div class="row" style="justify-content:space-between"><span class="bad">${esc(msg || plural(wait, 'check') + ' waiting to send.')}</span><button data-act="sync">Send and refresh</button></div>` : ''}
-${hosted ? '' : extra(fresh, 'Join a trail with a link', joinPanel)}${lead || hosted || !ids.some(id => S.trails[id].conn) ? extra(hosted && fresh, lead || hosted ? 'Set up a new trail' : 'Trail leads: set up a new trail', newPanel) : ''}${hasExample ? `<section class="stack" style="gap:10px;margin-top:14px"><h2>Practice</h2><button class="card practice" data-act="example"><span><b>Example Trail</b><br>For training and demos. Nothing entered here reaches a real trail.${S.drafts.example ? '<br><span class="bad">Unfinished practice check</span>' : ''}</span><span class="open">Open</span></button></section>` : ''}
-${offline ? `<section style="margin-top:14px" aria-live="polite"><h2>Without signal</h2><p class="${offline.ok === false ? 'bad' : ''}" id="off" style="margin-top:6px">${esc(offline.text)}</p><p class="hint">${offline.code ? `Details: ${esc(offline.code)}. ` : ''}App version 5</p>${offline.ok === false ? '<button data-act="offline" style="margin-top:8px">Try again</button>' : ''}</section>` : ''}</main>`;
+${hosted ? '' : extra(fresh, 'Join a trail with a link', joinPanel)}${lead || hosted || !ids.some(id => S.trails[id].conn) ? extra(hosted && fresh, lead || hosted ? 'Set up a new trail' : 'Trail leads: set up a new trail', newPanel) : ''}${S.who && !fresh ? `<p class="hint">Connecting as ${esc(S.who)}. <button class="plain" style="min-height:0;padding:4px" data-act="rename">Change name</button></p>` : ''}${hasExample ? `<section class="stack" style="gap:10px;margin-top:14px"><h2>Practice</h2><button class="card practice" data-act="example"><span><b>Example Trail</b><br>For training and demos. Nothing entered here reaches a real trail.${S.drafts.example ? '<br><span class="bad">Unfinished practice check</span>' : ''}</span><span class="open">Open</span></button></section>` : ''}
+${offline ? `<section style="margin-top:14px" aria-live="polite"><h2>Without signal</h2><p class="${offline.ok === false ? 'bad' : ''}" id="off" style="margin-top:6px">${esc(offline.text)}</p><p class="hint">${offline.code ? `Details: ${esc(offline.code)}. ` : ''}App version 6</p>${offline.ok === false ? '<button data-act="offline" style="margin-top:8px">Try again</button>' : ''}</section>` : ''}</main>`;
 }
 function trailView() {
   const t = T();
@@ -124,7 +129,7 @@ const D = () => S.drafts[S.cur];
 const prior = b => activeNest(live(T()), b, D().date, D().id);
 function start(v) {
   if (v) S.drafts[S.cur] = { ...JSON.parse(JSON.stringify(v)), trail: S.cur, i: 0, editing: true };
-  else if (!D()) S.drafts[S.cur] = { id: uid(), trail: S.cur, date: isEx() ? fromDay(day(live(T()).pop().date) + 7) : today(), time: clock(), observer: S.me, weather: '', comment: '', checks: {}, i: -1 };
+  else if (!D()) S.drafts[S.cur] = { id: uid(), trail: S.cur, date: isEx() ? fromDay(day(live(T()).pop().date) + 7) : today(), time: clock(), observer: S.me || S.who, weather: '', comment: '', checks: {}, i: -1 };
   tries = false; save(); go('check');
 }
 function resultForm(k, r, title, note) {
@@ -233,15 +238,17 @@ function setupView() {
   const t = T(), I = t.info, f = (k, l, a = '') => field(l, `<input id="inf-${k}" data-info="${k}" value="${esc(I[k])}" ${a}>`), yn = (k, l) => field(l, `<select id="inf-${k}" data-info="${k}"><option></option>${['Yes', 'No'].map(o => `<option ${I[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>`);
   return head('Trail setup') + `<main class="wrap stack"><section class="stack"><h2>Trail details for VBS</h2>${field('Trail name', `<input id="tname" data-tname value="${esc(t.name)}">`)}<div class="two">${f('county', 'County or city')}${f('address', 'Trail address')}${f('lead', 'Trail lead')}${f('email', 'Lead email', 'type="email"')}${f('phone', 'Lead phone', 'type="tel"')}${yn('vbs', 'VBS member?')}${yn('nabs', 'NABS member?')}</div>${field('Trail-wide notes', `<textarea id="inf-notes" data-info="notes">${esc(I.notes)}</textarea>`)}</section>
 <section class="stack"><h2>Boxes</h2><p class="hint">Set these once. They carry over every year.</p>${t.boxes.map((b, i) => `<details class="panel" ${openBox === b.id ? 'open' : ''} data-b="${b.id}"><summary><b>Box ${esc(b.name)}</b></summary><div class="stack" style="margin-top:16px">${field('Box number or name', `<input id="bn-${b.id}" data-bname="${b.id}" value="${esc(b.name)}">`)}${TRAITS.map(([k, l, m, o]) => field(l, `<div class="chips">${o.map(([v, x]) => `<button id="tr-${b.id}-${k}-${v}" data-trait="${k}" data-v="${v}" data-b="${b.id}" aria-pressed="${[].concat(b[k] || []).includes(v)}">${esc(x)}</button>`).join('')}</div>`)).join('')}${field('Comments for VBS', `<textarea id="bx-${b.id}" data-bnote="${b.id}">${esc(b.note)}</textarea>`, 'needed for any "Other"; include repairs')}<div class="row">${t.boxes.length > 1 ? `<button data-act="copybox" data-id="${b.id}">Copy these answers to every box</button>` : ''}<button class="plain bad" data-act="rmbox" data-id="${b.id}">Remove box</button></div></div></details>`).join('')}${t.boxes.length < 30 ? '<button data-act="addbox">Add a box</button>' : ''}</section>
-<section class="stack"><h2>Shared Google Sheet</h2>${hosted ? '<p class="hint">This preview can\'t reach a Google Sheet. Host the app on your site to connect it.</p>' : `<p class="hint">Connect a sheet so every monitor sees the same record.</p>${field('Web app address', `<input id="cu" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(t.conn && t.conn.url)}">`)}${field('Lead passcode', `<input id="ck" type="password" autocomplete="off" placeholder="${t.conn ? 'Saved. Enter it again only to change it' : ''}">`)}<button class="go" data-act="connect">${t.conn ? 'Reconnect' : 'Connect'}</button>${t.conn ? '<button data-act="invite">Copy the link for monitors</button><p class="hint">Monitors can add and correct checks with this link. They can\'t delete checks or change the trail setup.</p>' : ''}`}</section>
+<section class="stack"><h2>Shared Google Sheet</h2>${hosted ? '<p class="hint">This preview can\'t reach a Google Sheet. Host the app on your site to connect it.</p>' : `<p class="hint">Connect a sheet so every monitor sees the same record.</p>${field('Web app address', `<input id="cu" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(t.conn && t.conn.url)}">`)}${field('Lead passcode', `<input id="ck" type="password" autocomplete="off" placeholder="${t.conn ? 'Saved. Enter it again only to change it' : ''}">`)}${S.who ? '' : field('Your full name', '<input id="cn" autocomplete="name" maxlength="60">', 'recorded in the access log')}<button class="go" data-act="connect">${t.conn ? 'Reconnect' : 'Connect'}</button>${t.conn ? '<button data-act="invite">Copy the link for monitors</button><p class="hint">Monitors can add and correct checks with this link. They can\'t delete checks or change the trail setup.</p>' : ''}`}</section>
 <section class="stack"><h2>Backup</h2><div class="row"><button data-act="backup">Download backup</button><button data-act="restore">Restore a backup</button><input id="file" type="file" accept=".json,application/json" hidden></div><button class="plain bad" style="justify-self:start" data-act="rmtrail">Remove this trail from this phone</button></section></main>`;
 }
+const nameView = () => `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">${S.who ? 'Change your name' : 'Who is using this device?'}</h1></div></div><main class="wrap stack"><p>Trail leads can see who connects to the shared trail records. The app sends your name, the kind of device and browser, a random device ID and when you connect.</p>${field('Your full name', `<input id="wn" autocomplete="name" maxlength="60" value="${esc(S.who || S.me)}">`)}<button class="go" data-act="named">Continue</button></main>`;
 const leadView = () => head('Trail lead sign-in') + `<main class="wrap stack"><p>For the person who manages this trail. Monitors don't need this.</p>${field('Lead passcode', '<input id="lk" type="password" autocomplete="off">')}<button class="go" data-act="signin">Sign in</button></main>`;
 
-const views = { home, trail: trailView, box: boxView, check: checkView, visits: visitsView, visit: visitView, report: reportView, setup: setupView, lead: leadView };
+const views = { home, trail: trailView, box: boxView, check: checkView, visits: visitsView, visit: visitView, report: reportView, setup: setupView, lead: leadView, name: nameView };
 function render(focus) {
   const id = document.activeElement && document.activeElement.id, y = scrollY, px = $('.pager') && $('.pager').scrollLeft;
   if (view !== 'home' && !T()) view = 'home'; if (view === 'check' && !D()) view = 'trail'; if (view === 'setup' && (!isLead() || isEx())) view = 'trail';
+  if (needName()) { document.body.classList.remove('ex'); app.innerHTML = nameView(); return; }
   document.body.classList.toggle('ex', view !== 'home' && isEx());
   app.innerHTML = views[view](); scrollTo(0, y); if (px) $('.pager') && ($('.pager').scrollLeft = px);
   const el = focus ? $(focus) : id && document.getElementById(id); if (el) { el.focus({ preventScroll: !focus }); if (focus) el.scrollIntoView({ block: 'center' }); }
@@ -278,6 +285,7 @@ const acts = {
   visit: e => { openVisit = e.dataset.id; go('visit'); }, box: e => { openBox = e.dataset.id; go('box'); }, sync: () => sync(true),
   example: () => { S.cur = 'example'; year = null; if (!T()) loadExample(); save(); go('trail'); },
   example0: () => { loadExample(); save(); go('trail', 'replace'); }, example1: () => { loadExample(true); save(); go('trail', 'replace'); }, example0r: async () => { if (await ask('Start the example over?', 'Practice checks on this phone will be cleared.', 'Start over')) acts.example0(); }, use: e => { year = null; S.cur = e.dataset.id; msg = ''; save(); go('trail'); sync(); },
+  rename: () => go('name'), named: () => { const n = $('#wn').value.trim().replace(/\s+/g, ' '); if (n.length < 2) return toast('Enter your name.'); const first = !S.who; if (!S.me || S.me === S.who) S.me = n; S.who = n; save(); go(first && T() ? (view === 'setup' ? 'setup' : 'trail') : 'home', 'replace'); sync(); },
   offline: () => { prepareOffline(); render(); },
   join: () => { const h = $('#jl').value.trim().split('#join=')[1]; if (!h) return toast('Paste the whole link, including the part after #join.'); location.hash = '#join=' + h; },
   create: () => { const n = $('#nt').value.trim(), k = Math.min(30, Math.max(1, +$('#nn').value || 1)), id = idFor(n); if (!n) return toast('Enter a trail name.'); if (id === 'example') return toast('That name is kept for practice. Choose another.'); if (S.trails[id]) return toast('That trail is already on this phone.'); const lead = Object.values(S.trails).find(t => t.conn && t.role === 'lead'); S.trails[id] = newTrail(n, k); if (lead) { S.trails[id].conn = { ...lead.conn }; S.trails[id].role = 'lead'; } S.cur = id; touchCfg(); openBox = 'b1'; go('setup'); sync(); },
@@ -293,7 +301,7 @@ const acts = {
   addbox: () => { const t = T(), n = 1 + Math.max(0, ...t.boxes.map(b => +b.id.slice(1))); t.boxes.push({ id: 'b' + n, name: String(n) }); openBox = 'b' + n; touchCfg(); render(); },
   rmbox: async e => { const t = T(), b = t.boxes.find(x => x.id === e.dataset.id); if (t.boxes.length < 2) return toast('A trail needs at least one box.'); if (!await ask(`Remove Box ${b.name}?`, 'Its past checks will no longer appear in reports, including past years.', 'Remove')) return; t.boxes = t.boxes.filter(x => x !== b); delete S.drafts[S.cur]; touchCfg(); render(); },
   copybox: e => { const t = T(), b = t.boxes.find(x => x.id === e.dataset.id); t.boxes.forEach(x => TRAITS.forEach(([k]) => { if (b[k]) x[k] = JSON.parse(JSON.stringify(b[k])); })); touchCfg(); render(); toast('Copied to every box.'); },
-  connect: async () => { const t = T(), url = $('#cu').value.trim(), key = $('#ck').value.trim() || (t.conn ? t.conn.key : ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) return toast('The address should start with https://script.google.com and end in /exec.'); if (!key) return toast('Enter the passcode set in the script.'); toast('Connecting...'); try { const j = await call({ url, key }, { action: 'sync', trail: S.cur, visits: [], config: null }); if (j.role === 'monitor') return toast('That is the monitor passcode. Enter the lead passcode here.'); if (j.config && !(t.conn && t.cfgDirty)) { Object.assign(t, j.config); delete t.cfgDirty; } t.conn = { url, key, mkey: j.monitorKey }; t.role = 'lead'; t.visits.forEach(v => v.dirty = true); save(); await sync(true); render(); } catch (e) { toast(e.name === 'TypeError' || e.name === 'SyntaxError' ? "Couldn't connect. Check that access is set to Anyone." : e.message); } },
+  connect: async () => { const t = T(), url = $('#cu').value.trim(), key = $('#ck').value.trim() || (t.conn ? t.conn.key : ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) return toast('The address should start with https://script.google.com and end in /exec.'); if (!key) return toast('Enter the lead passcode set in the script.'); if (!S.who) { const n = $('#cn').value.trim(); if (n.length < 2) return toast('Enter your name.'); S.who = n; S.me = S.me || n; } toast('Connecting...'); try { const j = await call({ url, key }, { action: 'sync', trail: S.cur, visits: [], config: null }); if (j.role === 'monitor') return toast('That is the monitor passcode. Enter the lead passcode here.'); if (j.config && !(t.conn && t.cfgDirty)) { Object.assign(t, j.config); delete t.cfgDirty; } t.conn = { url, key, mkey: j.monitorKey }; t.role = 'lead'; t.visits.forEach(v => v.dirty = true); save(); await sync(true); render(); } catch (e) { toast(e.name === 'TypeError' || e.name === 'SyntaxError' ? "Couldn't connect. Check that access is set to Anyone." : e.message); } },
   invite: () => { const c = T().conn; if (!c.mkey) return toast('Go to Home, wait a moment, then try again.'); copy(location.href.split('#')[0] + '#join=' + b64(JSON.stringify({ id: S.cur, name: T().name, url: c.url, key: c.mkey })), 'Monitor link copied.'); },
   backup: () => { const { conn, role, ...t } = T(); give(`${idFor(t.name)}-backup.json`, new Blob([JSON.stringify(t)], { type: 'application/json' })); }, restore: () => $('#file').click(),
   rmtrail: async () => { const t = T(), n = t.visits.filter(v => v.dirty).length; if (!await ask('Remove this trail?', t.conn && !n ? 'It stays in the shared sheet and can be opened again from Home.' : 'Checks that are only on this phone will be deleted. Download a backup first.', 'Remove')) return; delete S.trails[S.cur]; delete S.drafts[S.cur]; S.cur = null; save(); go('home', 'replace'); }
