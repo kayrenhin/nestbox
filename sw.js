@@ -1,5 +1,5 @@
 /* Keeps the app working without signal. Change the version whenever any file changes. */
-const V = 'nestbox-6', FILES = ['./', 'index.html', 'app.js', 'logic.js', 'vbs.js', 'vbs-template.js', 'example.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const V = 'nestbox-7', FILES = ['./', 'index.html', 'app.js', 'logic.js', 'vbs.js', 'vbs-template.js', 'example.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => Promise.all(FILES.map(async f => {
   const r = await fetch(f, { cache: 'reload' }); if (!r.ok) throw new Error(f + ' ' + r.status); await c.put(new URL(f, self.registration.scope).href, r);
 }))).then(() => self.skipWaiting())));
