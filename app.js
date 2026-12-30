@@ -1,361 +1,468 @@
-/* Screens, saving and sending. Season logic is in logic.js; the VBS form is in vbs.js. */
-{
-const APP = 'ARMN Nest Box Monitoring'; /* also in index.html and manifest.webmanifest */
-const KEY = 'nestbox.v1', $ = s => document.querySelector(s), app = $('#app');
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const clock = () => new Date().toTimeString().slice(0, 5);
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-const hosted = !!window.claude, hasExample = typeof EXAMPLE !== 'undefined';
+/* app.js: draws the map, the filters and the lists. Read top to bottom:
+   1 settings  2 load files  3 base map  4 filtering  5 drawing  6 controls  7 updating */
+'use strict';
 
-/* ---- saved state ---- */
-let S = { trails: {}, drafts: {}, cur: null, me: '', who: '', dev: '' }, storeOk = true;
-try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { storeOk = false; }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); storeOk = true; } catch (e) { storeOk = false; } };
-let offline = null, openVisit = null, view = 'home', tries = false, openBox = null, year = null, busy = false, msg = '';
-const T = () => S.trails[S.cur];
-/* Monitors joined by link. The sheet's script decides this from the passcode, not the phone. */
-const isLead = (t = T()) => { return !t || !t.conn || t.role !== 'monitor'; };
-/* Tidy data saved by earlier versions: old practice trails, and one draft per trail instead of one per phone */
-for (const id of ['example-july', 'example-full']) delete S.trails[id];
-if (S.draft && S.trails[S.draft.trail]) S.drafts[S.draft.trail] = S.draft; delete S.draft;
-if (S.trails.example && !hasExample) delete S.trails.example;
-if (!S.trails[S.cur]) S.cur = null;
-if (!S.dev) S.dev = uid();
-save();
-const live = t => t.visits.filter(v => !v.deleted).sort(byDate);
-const newTrail = (name, n) => ({ name, info: {}, boxes: Array.from({ length: n }, (_, i) => ({ id: 'b' + (i + 1), name: String(i + 1) })), visits: [], conn: null, cfgAt: 0 });
-const idFor = n => n.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'trail';
-const toast = t => { $('#toast').textContent = t; clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').textContent = '', 4500); };
-const ask = (title, text, yes) => new Promise(ok => { const d = $('#dlg'); d.innerHTML = `<div class="stack"><h2>${esc(title)}</h2><p>${esc(text)}</p><div class="row"><button class="go" value="y">${esc(yes)}</button><button value="n">Cancel</button></div></div>`; d.onclick = e => { const b = e.target.closest('button'); if (b) { d.close(); ok(b.value === 'y'); } }; d.oncancel = () => ok(false); d.showModal(); });
-/* The Example Trail is for training. It never connects to a sheet. It opens on July 25 so there is a check to practice. */
-const isEx = () => S.cur === 'example';
-function loadExample(full) {
-  const t = JSON.parse(JSON.stringify(EXAMPLE)); if (!full) t.visits = t.visits.filter(v => v.date <= '2026-07-25');
-  t.full = !!full; S.trails.example = t; delete S.drafts.example;
-}
-
-/* ---- sending to the shared Google Sheet ---- */
-/* Sent with every request for the access log: the name given, a random device ID and the kind of device */
-const kind = () => { const u = navigator.userAgent, os = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Macintosh/.test(u) ? 'Mac' : /CrOS/.test(u) ? 'Chromebook' : 'Other'; return os + ', ' + (/Edg/.test(u) ? 'Edge' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'other browser'); };
-const needName = () => !S.who && Object.values(S.trails).some(t => t.conn);
-async function call(conn, body) {
-  const r = await fetch(conn.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: conn.key, who: S.who, dev: S.dev, kind: kind(), ...body }), redirect: 'follow' });
-  const j = await r.json(); if (!j.ok) throw new Error(j.error || 'The sheet refused the request.'); return j;
-}
-async function syncOne(id) {
-  const t = S.trails[id], sent = t.visits.filter(v => v.dirty).map(v => ({ ...v, dirty: undefined })), cfg = t.cfgDirty && isLead(t) ? { name: t.name, info: t.info, boxes: t.boxes, cfgAt: t.cfgAt } : null;
-  const j = await call(t.conn, { action: 'sync', trail: id, visits: sent, config: cfg });
-  for (const v of sent) { const m = t.visits.find(x => x.id === v.id); if (m && m.updated === v.updated) delete m.dirty; }
-  if (cfg && t.cfgAt === cfg.cfgAt) delete t.cfgDirty;
-  for (const v of j.visits) { const i = t.visits.findIndex(x => x.id === v.id); if (i < 0) t.visits.push(v); else if (!t.visits[i].dirty) t.visits[i] = v; }
-  if (j.role) t.role = j.role; if (j.monitorKey) t.conn.mkey = j.monitorKey;
-  if (t.role === 'monitor') delete t.cfgDirty;
-  if (j.config && !t.cfgDirty && (t.role === 'monitor' || (j.config.cfgAt || 0) >= (t.cfgAt || 0))) Object.assign(t, j.config);
-  t.synced = Date.now();
-  /* Trails added to the same sheet appear on the home page by themselves */
-  for (const x of j.trails || []) if (!S.trails[x.id]) S.trails[x.id] = { ...newTrail(x.name, 0), conn: { ...t.conn }, role: t.role }; else if (!S.trails[x.id].boxes.length) S.trails[x.id].name = x.name;
-}
-async function sync(loud) {
-  const ids = Object.keys(S.trails).filter(id => { const t = S.trails[id]; return t.conn && (t.boxes.length || id === S.cur || t.visits.some(v => v.dirty)); });
-  if (!ids.length || busy || needName()) return;
-  if (!navigator.onLine) { if (loud) toast('No signal. Checks are saved on this phone and will send later.'); return; }
-  busy = true; msg = '';
-  for (const id of ids) try { await syncOne(id); } catch (e) { msg = e.message === 'Failed to fetch' || e.name === 'SyntaxError' || e.name === 'TypeError' ? "Couldn't reach the shared sheet. Checks are safe on this phone." : e.message === 'Wrong passcode.' ? (isLead(S.trails[id]) ? 'The passcode for this trail has changed. Update it in Trail setup.' : 'This trail has a new link. Ask your trail lead for it.') : e.message; }
-  if (loud) toast(msg || 'Up to date with the shared sheet.');
-  busy = false; save(); if (view === 'setup' && !isLead()) view = 'trail'; if (['home', 'trail', 'visits', 'visit', 'report'].includes(view)) render();
-}
-
-/* ---- drawing helpers ---- */
-const chips = (path, val, opts, multi, cls = 'chips') => `<div class="${cls}" role="group">${opts.map(([v, l]) => `<button type="button" id="${esc(path + '-' + v)}" data-set="${path}" data-val='${esc(JSON.stringify(v))}' ${multi ? 'data-multi' : ''} aria-pressed="${multi ? (val || []).includes(v) : val === v}">${esc(l)}</button>`).join('')}</div>`;
-const field = (l, html, hint) => `<div><span class="lab">${l}${hint ? ` <span class="hint">${hint}</span>` : ''}</span>${html}</div>`;
-const nums = (path, val, from, to, u) => chips(path, val, [...Array(to - from + 1).keys()].map(i => [i + from, String(i + from)]).concat(u ? [['u', u]] : []));
-const input = (path, val, attrs = '') => `<input id="${path}" data-in="${path}" value="${esc(val)}" ${attrs}>`;
-function boxArt(n) {
-  const c = n && n.checks[n.checks.length - 1], st = c ? c.status : 'empty', k = c && (st === 'young' ? c.live : st === 'eggs' ? c.eggs : 0), cnt = isNum(k) ? Math.min(k, 7) : 0;
-  const x = i => 48 - (cnt - 1) * 4.5 + i * 9;
-  return `<svg width="96" height="134" viewBox="0 0 96 134" aria-hidden="true"><path d="M45 84h6v50h-6z" fill="#c9d1d6"/><path d="M49 84h2v50h-2z" fill="#8f9aa1"/><path d="M39 100h18v34H39z" fill="#e8ecee"/><path d="M50 100h7v34h-7z" fill="#aeb8be"/><path d="M22 22h52v66H22z" fill="var(--wood)"/><path d="M62 22h12v66H62z" fill="var(--wood2)"/><path d="M14 14 78 9l4 13H14z" fill="var(--roof)"/><path d="M14 22h68v4H14z" fill="#4d2f17"/><path d="M36 34h24v24H36z" fill="#a97643"/><circle cx="48" cy="46" r="9" fill="#20150e"/>${st === 'nest' ? '<path d="M30 80l34-6M31 74l33 7M34 84l28-11M30 77h35" stroke="#f0d79a" stroke-width="2.4" stroke-linecap="round"/>' : ''}${st === 'closed' ? '<path d="M40 47q8-9 16 0" fill="none" stroke="#6bb0f0" stroke-width="4" stroke-linecap="round"/>' : ''}${[...Array(cnt)].map((_, i) => st === 'eggs' ? `<ellipse cx="${x(i)}" cy="75" rx="4" ry="5.4" fill="#bfe0f7"/>` : `<path d="M${x(i) - 4} 80v-5l4-7 4 7v5z" fill="#ffc05c"/>`).join('')}</svg>`;
-}
-const boxLine = n => { if (!n) return 'No nest'; const c = n.checks[n.checks.length - 1], w = lab(SPECIES, nestSpecies(n).species).replace('Not sure yet', 'Unknown'); return { nest: 'Nest started', eggs: c.eggs === 'u' ? 'Eggs' : c.eggs + (c.eggs === 1 ? ' egg' : ' eggs'), young: c.live === 'u' ? 'Young' : c.live + ' young', closed: 'Left closed' }[c.status] + `<br>${esc(w)}`; };
-/* One box from one check, in plain words */
-function said(c) {
-  const n = (v, one, many) => v === 'u' ? `${many}, not counted` : `${v} ${v === 1 ? one : many}`, sp = c.species ? spName(c) : '';
-  const main = { empty: 'Empty', old: 'Old nest, not in use', skip: 'Not checked', nest: 'Nest, no eggs yet', closed: 'Active, left closed', eggs: n(c.eggs, 'egg', 'eggs'),
-    young: [n(c.live, 'live young', 'live young'), c.age && c.age !== 'u' ? lab(AGES, c.age).toLowerCase() : '', c.dead ? `${c.dead} dead` : '', c.eggs ? n(c.eggs, 'unhatched egg', 'unhatched eggs') : ''].filter(Boolean).join(', ') }[c.status] || 'No answer';
-  return (sp ? sp + ': ' + main.charAt(0).toLowerCase() + main.slice(1) : main);
-}
-const ended = r => `${spName(r)} nest ended: ${lab(OUTCOMES, r.outcome).toLowerCase()}${r.outcome === 'noeggs' ? '' : `, ${r.eggs === 'u' ? 'unknown' : r.eggs} eggs, ${r.hatched === 'u' ? 'unknown' : r.hatched} hatched, ${r.fledged === 'u' ? 'unknown' : r.fledged} fledged`}.${r.disr.filter(d => d !== 'none').length ? ' Disrupted by: ' + r.disr.filter(d => d !== 'none').map(d => lab(DISRUPTORS, d).toLowerCase()).join(', ') + '.' : ''}${r.eff.length ? ' Losses: ' + r.eff.map(d => lab(EFFECTS, d).toLowerCase()).join(', ') + '.' : ''}${r.details ? ' ' + r.details : ''}`;
-const boxRows = v => `<div class="list">${T().boxes.map(b => { const c = v.checks[b.id]; return `<div style="display:block"><b>Box ${esc(b.name)}</b><br>${c ? esc(said(c)) : 'No answer'}${c && c.prior ? `<br>${esc(ended(c.prior))}` : ''}${c && c.today ? `<br>${esc(ended(c.today))}` : ''}${c && c.note ? `<br><b>Note:</b> ${esc(c.note)}` : ''}</div>`; }).join('')}</div>`;
-const UP = { trail: [], visits: [], visit: ['visits'], report: [], setup: [], box: [], lead: [], check: [] };
-const crumbs = () => `<nav class="crumbs" aria-label="Where you are"><div class="wrap"><button data-act="home"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5M6 10v10h12V10" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/></svg>Home</button>${view !== 'trail' && T() ? `<button data-act="trail">${esc(T().name)}</button>` : ''}${(UP[view] || []).map(v => `<button data-act="${v}">Past checks</button>`).join('')}</div></nav>`;
-const head = (title, more = '') => `${crumbs()}<div class="top"><div class="wrap"><h1 tabindex="-1">${esc(title)}</h1>${more}</div></div>`;
-
-/* ---- home ---- */
-const joinPanel = `<div class="panel"><h2>Join a trail</h2>${field('Link from your trail lead', '<input id="jl" autocomplete="off" placeholder="Paste the link here">')}<button class="go" data-act="join">Join</button></div>`;
-const newPanel = `<div class="panel"><h2>Set up a new trail</h2>${field('Trail name', '<input id="nt" autocomplete="off">')}${field('Number of boxes', '<input id="nn" type="number" inputmode="numeric" min="1" max="30" value="5">')}<button class="go" data-act="create">Create trail</button></div>`;
-const heroArt = [null, { checks: [{ status: 'nest' }] }, { checks: [{ status: 'eggs', eggs: 5 }] }, { checks: [{ status: 'young', live: 4 }] }];
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-function home() {
-  const ids = Object.keys(S.trails).filter(id => id !== 'example').sort((a, b) => S.trails[a].name.localeCompare(S.trails[b].name)), lead = ids.some(id => S.trails[id].conn && isLead(S.trails[id])), fresh = !ids.length;
-  const wait = ids.reduce((n, id) => n + (S.trails[id].conn ? S.trails[id].visits.filter(v => v.dirty).length : 0), 0);
-  const card = id => { const t = S.trails[id], vs = live(t), last = vs[vs.length - 1], k = t.boxes.filter(b => activeNest(vs, b.id, '9999')).length;
-    return `<button class="card" data-act="use" data-id="${esc(id)}"><span><b>${esc(t.name)}</b><br>${t.boxes.length ? `${plural(t.boxes.length, 'box').replace('boxs', 'boxes')}, ${last ? `last checked ${short(last.date)}` : 'no checks yet'}${k ? `, ${plural(k, 'active nest')}` : ''}` : 'Tap to load this trail'}${S.drafts[id] ? '<br><span class="bad">Unfinished check</span>' : ''}</span><span class="open">Open</span></button>`; };
-  const extra = (open, title, html) => open ? html : `<details class="more"><summary>${title}</summary>${html}</details>`;
-  return `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">${APP}</h1><p style="margin-top:6px">${fresh ? 'Weekly nest box checks for bluebird trails.' : 'Choose a trail to see its last check or start a new one.'}</p><div class="trail">${heroArt.map(n => `<span style="flex:0 0 84px">${boxArt(n)}</span>`).join('')}</div></div><div class="grass"></div></div>
-<main class="wrap stack">${!storeOk ? '<div class="err">This browser is blocking saved data. Checks will be lost when the page closes. Turn off private browsing.</div>' : ''}${fresh ? '' : `<h2>Trails</h2>${ids.map(card).join('')}`}
-${wait || msg ? `<div class="row" style="justify-content:space-between"><span class="bad">${esc(msg || plural(wait, 'check') + ' waiting to send.')}</span><button data-act="sync">Send and refresh</button></div>` : ''}
-${hosted ? '' : extra(fresh, 'Join a trail with a link', joinPanel)}${lead || hosted || !ids.some(id => S.trails[id].conn) ? extra(hosted && fresh, lead || hosted ? 'Set up a new trail' : 'Trail leads: set up a new trail', newPanel) : ''}${S.who && !fresh ? `<p class="hint">Connecting as ${esc(S.who)}. <button class="plain" style="min-height:0;padding:4px" data-act="rename">Change name</button></p>` : ''}${hasExample ? `<section class="stack" style="gap:10px;margin-top:14px"><h2>Practice</h2><button class="card practice" data-act="example"><span><b>Example Trail</b><br>For training and demos. Nothing entered here reaches a real trail.${S.drafts.example ? '<br><span class="bad">Unfinished practice check</span>' : ''}</span><span class="open">Open</span></button></section>` : ''}
-${offline ? `<section style="margin-top:14px" aria-live="polite"><h2>Without signal</h2><p class="${offline.ok === false ? 'bad' : ''}" id="off" style="margin-top:6px">${esc(offline.text)}</p><p class="hint">${offline.code ? `Details: ${esc(offline.code)}. ` : ''}App version 7</p>${offline.ok === false ? '<button data-act="offline" style="margin-top:8px">Try again</button>' : ''}</section>` : ''}</main>`;
-}
-function trailView() {
-  const t = T();
-  if (!t.boxes.length) return head(t.name) + `<main class="wrap stack"><p>${esc(msg || (navigator.onLine ? 'Loading this trail.' : 'Connect to the internet once to load this trail.'))}</p><button data-act="sync">Try again</button></main>`;
-  const vs = live(t), ex = isEx(), at = ex ? '9999' : today(), last = vs[vs.length - 1], n = t.visits.filter(v => v.dirty).length;
-  const unsent = t.conn ? (n ? `${n} check${n > 1 ? 's' : ''} waiting to send.` : t.synced ? 'Everything is in the shared sheet.' : 'Not sent yet.') : ex ? '' : 'Saved on this phone only.';
-  return `${crumbs()}<div class="top"><div class="wrap"><h1 tabindex="-1">${esc(t.name)}</h1><p style="margin-top:6px">${last ? `Last checked ${short(last.date)}` : 'No checks yet'}</p><div class="trail">${t.boxes.map(b => { const a = activeNest(vs, b.id, at); return `<button data-act="box" data-id="${b.id}" id="box-${b.id}">${boxArt(a)}<span>Box ${esc(b.name)}<br><small>${boxLine(a)}</small></span></button>`; }).join('')}</div></div><div class="grass"></div></div>
-<main class="wrap stack">${ex ? `<section class="panel" style="gap:10px"><b>Example Trail: practice only</b><p>${t.full ? 'This is the finished 2026 season. Open the VBS annual report to see the result.' : last && last.date > '2026-07-25' ? 'Your practice check is saved. Look at it under Past checks, or start over.' : 'Practice the August 1 check. What the real monitors found: Box 1 empty with the young fledged, Boxes 2 to 4 empty, and Box 5 left closed with adults still feeding young.'} Built from real 2026 records with names removed. Some dates and outcomes are estimates.</p><div class="row"><button data-act="${t.full ? 'example0' : 'example1'}">${t.full ? 'Go back to the August 1 practice check' : 'Skip to the finished season'}</button><button data-act="example0r">Start over</button></div></section>` : ''}${!storeOk ? '<div class="err">This browser is blocking saved data. Checks will be lost when the page closes. Turn off private browsing.</div>' : ''}
-<button class="go" data-act="start" style="min-height:60px;font-size:20px">${D() ? `Continue the ${short(D().date)} check` : ex ? 'Start a practice check' : "Start today's check"}</button>${D() ? '<button class="plain bad" style="justify-self:start" data-act="discard">Discard the unfinished check</button>' : ''}
-${unsent || msg ? `<div class="row" style="justify-content:space-between"><span class="${n || msg ? 'bad' : 'hint'}">${esc(msg || unsent)}</span>${t.conn ? '<button data-act="sync">Send and refresh</button>' : ''}</div>` : ''}
-${last ? `<section class="stack" style="gap:10px"><div><h2>Last check: ${short(last.date)}</h2><p class="hint">Entered by ${esc(last.observer)}</p></div>${last.comment ? `<p><b>Trail notes:</b> ${esc(last.comment)}</p>` : ''}${boxRows(last)}</section>` : ''}
-<div class="list"><button data-act="visits">Past checks <span class="hint">${vs.length}</span></button>${isLead() ? '<button data-act="report">VBS annual report</button>' + (ex ? '' : '<button data-act="setup">Trail setup</button>') : ''}</div>${isLead() ? '' : '<button class="plain" style="justify-self:start" data-act="lead">Trail lead sign-in</button>'}</main>`;
-}
-function boxView() {
-  const t = T(), b = t.boxes.find(x => x.id === openBox), ns = nestsIn(live(t), b.id).reverse();
-  return head('Box ' + b.name) + `<main class="wrap stack">${ns.length ? ns.map(n => { const r = n.result; return `<section class="panel" style="gap:8px"><h2>${esc(spName(r || nestSpecies(n)))}</h2><p>${r ? esc(lab(OUTCOMES, r.outcome)) + (r.outcome === 'noeggs' ? '' : `. ${r.eggs === 'u' ? 'Unknown' : r.eggs} eggs, ${r.hatched === 'u' ? 'unknown' : r.hatched} hatched, ${r.fledged === 'u' ? 'unknown' : r.fledged} fledged.`) : 'Still active'}</p><p class="hint">${n.checks.map(c => `${short(c.date)}: ${c.status === 'eggs' ? (c.eggs === 'u' ? 'eggs' : c.eggs + ' eggs') : c.status === 'young' ? (c.live === 'u' ? 'young' : c.live + ' young') : c.status === 'closed' ? 'left closed' : 'nest'}`).join(', ')}${r ? `, ended by ${short(n.ended)}` : ''}</p>${r && r.details ? `<p>${esc(r.details)}</p>` : ''}</section>`; }).join('') : '<p>No nests recorded in this box.</p>'}</main>`;
-}
-
-/* ---- weekly check ---- */
-const D = () => S.drafts[S.cur];
-const prior = b => activeNest(live(T()), b, D().date, D().id);
-function start(v) {
-  if (v) S.drafts[S.cur] = { ...JSON.parse(JSON.stringify(v)), trail: S.cur, i: 0, editing: true };
-  else if (!D()) S.drafts[S.cur] = { id: uid(), trail: S.cur, date: isEx() ? fromDay(day(live(T()).pop().date) + 7) : today(), time: clock(), observer: S.me || S.who, weather: '', comment: '', checks: {}, i: -1 };
-  tries = false; save(); go('check');
-}
-function resultForm(k, r, title, note) {
-  const p = k + '.', how = [['seen', 'Seen'], ['est', 'Estimated'], ['unk', 'Unknown']];
-  const dt = (f, l) => field(l, `<div class="stack" style="gap:8px">${chips(p + f + 'How', r[f + 'How'], how)}${r[f + 'How'] === 'unk' ? '' : input(p + f, r[f], `type="date" max="${D().date}" aria-label="${l}"`)}</div>`);
-  const eggs = r.outcome && r.outcome !== 'noeggs';
-  return `<section class="panel"><div><h2>${title}</h2><p class="hint">${note}</p></div>${field('How did it end?', chips(p + 'outcome', r.outcome, OUTCOMES))}${field('Species', chips(p + 'species', r.species, SPECIES))}${r.species === 'ON' ? field('Which bird?', input(p + 'sname', r.sname)) : ''}
-${eggs ? field('Eggs laid', nums(p + 'eggs', r.eggs, 0, 9, 'Unknown')) + field('Eggs that hatched', nums(p + 'hatched', r.hatched, 0, 9, 'Unknown')) + field('Young that fledged', nums(p + 'fledged', r.fledged, 0, 9, 'Unknown')) + dt('firstEgg', 'First egg') + (r.hatched !== 0 && r.hatched != null ? dt('hatch', 'First hatch') : '') + (r.fledged !== 0 && r.fledged != null ? dt('fledge', 'Fledged') : '') : ''}
-${field('What disrupted it?', chips(p + 'disr', r.disr, [['none', 'Nothing seen'], ...DISRUPTORS], 1), 'all that apply')}${r.outcome ? field('What was lost?', chips(p + 'eff', r.eff, EFFECTS, 1), 'all that apply') : ''}
-${field('Details for VBS', `<textarea id="${p}details" data-in="${p}details">${esc(r.details)}</textarea>`, 'required for takeovers and other causes')}</section>`;
-}
-function checkView() {
-  const d = D(), t = T(), last = t.boxes.length;
-  const pager = `<nav class="pager" aria-label="Boxes">${t.boxes.map((b, i) => { const c = d.checks[b.id]; return `<button data-act="goto" data-i="${i}" id="pg${i}" aria-label="Box ${esc(b.name)}" ${i === d.i ? 'aria-current="step"' : ''} class="${c && c.done ? 'ok' : ''}">${esc(b.name)}</button>`; }).join('')}</nav>`;
-  if (d.i < 0) return head(d.editing ? 'Edit check' : 'New check') + `<main class="wrap stack"><div class="two">${field('Date', input('@date', d.date, `type="date" max="${isEx() ? '' : today()}"`))}${field('Time', input('@time', d.time, 'type="time"'))}</div>${field('Your name', input('@observer', d.observer, 'autocomplete="name"'))}${field('Weather and trail notes', `<textarea id="@comment" data-in="@comment">${esc(d.comment)}</textarea>`, 'optional')}${tries ? errs(headErrs()) : ''}</main><div class="bar"><div class="wrap"><button class="go" data-act="next">Go to Box ${esc(t.boxes[0].name)}</button></div></div>`;
-  if (d.i >= last) {
-    const skipped = t.boxes.filter(b => d.checks[b.id].status === 'skip').length;
-    return head('Check complete', pager) + `<main class="wrap stack"><p>${esc(d.observer)}, ${short(d.date)}</p><div class="list">${t.boxes.map((b, i) => { const c = d.checks[b.id]; return `<button data-act="goto" data-i="${i}"><span><b>Box ${esc(b.name)}</b><br><span class="hint">${lab(STATUS, c.status)}${c.status === 'eggs' ? `: ${c.eggs === 'u' ? 'uncounted' : c.eggs}` : c.status === 'young' ? `: ${c.live === 'u' ? 'uncounted' : c.live}` : ''}${c.prior ? '. Earlier nest finished' : ''}${c.today ? '. Nest ended' : ''}</span></span><span class="hint">Edit</span></button>`; }).join('')}</div>${skipped ? `<p class="bad">${skipped} box${skipped > 1 ? 'es' : ''} not checked.</p>` : ''}</main><div class="bar"><div class="wrap"><button data-act="prev">Back</button><button class="go" data-act="finish">Save check</button></div></div>`;
+/* 1. Settings ------------------------------------------------------------ */
+// Two views of the same export. Everything below works on whichever one is showing.
+const VIEWS = {
+  all: {
+    title: 'Where ARMN volunteers work', note: 'Field service only; training and chapter admin are not included.',
+    colors: { 'Stewardship': '#12703c', 'Education': '#d97a14', 'Citizen science': '#3f63d6' },
+    biggest: 34,                                              // radius in pixels of the busiest site
+    area: 'jurisdiction', areaLabel: 'Jurisdiction', areaAll: 'All jurisdictions',
+    list: 'Sites by hours', find: 'Find a site', count: 'Mapped sites', share: 'Hours on map', sizes: [20, 100, 300],
+    off: 'are not on the map', offText: 'These entries were logged without a place that can be pinned, so the map cannot show them. They count in the totals above.'
+  },
+  streams: {
+    title: 'ARMN stream work', note: 'Stream monitoring, the Gulf Branch nutrient study and stream cleanups.',
+    colors: { 'Macroinvertebrates': '#12703c', 'Bacteria and salt': '#d97a14', 'Nutrient study': '#7a3fa8', 'Cleanup': '#2a78d6', 'Type not stated': '#76827c' },
+    biggest: 17,                                              // smaller, so the stream lines stay visible
+    area: 'stream', areaLabel: 'Stream', areaAll: 'All streams',
+    list: 'Streams by hours', find: 'Find a stream', count: 'Streams', share: 'Hours with a stream', sizes: [5, 20, 60],
+    off: 'do not name a stream', offText: 'Nothing in these entries says which stream the work was on. They count in the totals above.'
   }
-  const b = t.boxes[d.i], c = d.checks[b.id] || {}, pr = prior(b.id), act = ACTIVE.includes(c.status), pl = pr && pr.checks[pr.checks.length - 1], x = tries ? checkBox(c, pr, d.date) : null;
-  const pname = pr && nestSpecies(pr).species !== 'US' ? spName(nestSpecies(pr)) : 'earlier';
-  const lv = live(T()).filter(v => v.id !== d.id && (v.date + (v.time || '')) < (d.date + (d.time || '')) && v.checks[b.id] && v.checks[b.id].status && v.checks[b.id].status !== 'skip').pop();
-  const old = pl && ['7', '10', '13'].includes(pl.age) && pl.status === 'young' && c.status !== 'closed' && (+pl.age + gap(pl.date, d.date)) >= 11;
-  let h = head('Box ' + b.name, pager) + `<main class="wrap stack">${lv ? `<div class="panel" style="gap:4px"><b>Last time, ${short(lv.date)}, ${esc(lv.observer)}</b><p>${esc(said(lv.checks[b.id]))}</p>${lv.checks[b.id].prior ? `<p>${esc(ended(lv.checks[b.id].prior))}</p>` : ''}${lv.checks[b.id].today ? `<p>${esc(ended(lv.checks[b.id].today))}</p>` : ''}${lv.checks[b.id].note ? `<p><b>Note:</b> ${esc(lv.checks[b.id].note)}</p>` : ''}</div>` : ''}${old ? '<p class="warn">Young may be 11 days or older. Opening the box can make them jump too early. Watch from a distance and choose "Active, left closed".</p>' : ''}
-${field("What's in the box now?", chips('status', c.status, STATUS, 0, 'pick'))}`;
-  if (pr && mustAsk(c, pr)) h += field('Is this the same nest as last time?', chips('same', c.same, [[true, 'Same nest'], [false, 'New nest']]));
-  if (c.prior) h += resultForm('prior', c.prior, `How the ${esc(pname)} nest ended`, 'Filled in from past checks. Correct anything that is wrong.');
-  if (act) {
-    h += field('Species', chips('species', c.species, SPECIES)); if (c.species === 'ON') h += field('Which bird?', input('sname', c.sname));
-    if (c.status === 'eggs') h += field('Eggs', nums('eggs', c.eggs, 1, 9, "Couldn't count"));
-    if (c.status === 'young') h += field('Live young', nums('live', c.live, 0, 9, "Couldn't count")) + field('Dead young', nums('dead', c.dead, 0, 9)) + field('Eggs not hatched', nums('eggs', c.eggs, 0, 9, "Couldn't tell")) + field('Age of young', chips('age', c.age, AGES));
-    if (c.status === 'young' && ['10', '13'].includes(c.age)) h += '<p class="warn">Leave this box closed at the next visit so the young don\'t jump early.</p>';
-    if (c.today) h += resultForm('today', c.today, 'How this nest ended today', 'For a nest that failed, was taken over or was removed on this visit.') + '<button class="plain" data-act="untoday">This nest is still active</button>';
-    else h += `<div class="row">${pr && c.same !== false && !mustAsk(c, pr) ? '<button data-act="newnest">This is a new nest</button>' : ''}<button data-act="ended">This nest ended or was removed today</button></div>`;
-  }
-  if (c.status && c.status !== 'skip') h += field('Notes for next week', `<textarea id="note" data-in="note">${esc(c.note)}</textarea>`, 'optional');
-  if (x) h += errs(x.err) + x.warn.map((w, i) => `<label class="warn"><input type="checkbox" id="w${i}" data-ok="${esc(w)}" ${(c.ok || []).includes(w) ? 'checked' : ''}><span><b>Please check</b>${esc(w)} Tick if your answers are right.</span></label>`).join('');
-  return h + `</main><div class="bar"><div class="wrap"><button data-act="prev">Back</button><button class="go" data-act="next">${d.i + 1 < last ? 'Next: Box ' + esc(t.boxes[d.i + 1].name) : 'Review'}</button></div></div>`;
-}
-const errs = l => l.length ? `<div class="err" id="errs" tabindex="-1"><b>Before you go on</b><ul>${l.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : '';
-const headErrs = () => { const d = D(), e = []; if (!validDate(d.date)) e.push('Enter the date.'); else if (d.date > today() && S.cur !== 'example') e.push('The date is in the future.'); if (!d.observer.trim()) e.push('Enter your name.'); if (live(T()).some(v => v.date === d.date && v.id !== d.id && (v.time || '') === (d.time || ''))) e.push('There is already a check for this date and time. Edit it from Past checks.'); return e; };
-/* Keep follow-up answers in step with the main ones */
-function settle(b, c) {
-  const pr = prior(b), act = ACTIVE.includes(c.status);
-  if (!pr || c.status === 'skip' || !c.status) delete c.prior;
-  else if (!act || c.same === false) c.prior = c.prior || suggest(pr, D().date);
-  else delete c.prior;
-  if (!act) { delete c.today; ['species', 'eggs', 'live', 'dead', 'age', 'same'].forEach(k => delete c[k]); }
-  else {
-    if (c.status !== 'young') ['live', 'dead', 'age'].forEach(k => delete c[k]);
-    if (c.status === 'nest') c.eggs = 0; else if (c.status === 'closed') delete c.eggs;
-    if (pr && !c.species && c.same !== false) { const s = nestSpecies(pr); c.species = s.species; c.sname = s.sname; }
-    if (pr && c.same != null && c.same !== false && !mustAsk(c, pr)) delete c.same;
-  }
-}
-function set(path, val, multi) {
-  const d = D(); if (path[0] === '@') { d[path.slice(1)] = val; if (path === '@observer') S.me = val; return; }
-  const b = T().boxes[d.i].id, c = d.checks[b] = d.checks[b] || {}, ks = path.split('.'), k = ks.pop(), o = ks.length ? c[ks[0]] : c; c.done = false;
-  if (multi) { let a = o[k] || []; a = a.includes(val) ? a.filter(x => x !== val) : val === 'none' ? ['none'] : [...a.filter(x => x !== 'none'), val]; o[k] = a; }
-  else {
-    if (k === 'status' && c.status !== val) { ['same', 'eggs'].forEach(q => delete c[q]); }
-    if (!ks.length && k === 'same' && val === false) { delete c.species; }
-    o[k] = val;
-    if (k === 'outcome') { if (val === 'failed') o.fledged = 0; if (val === 'noeggs') { o.eggs = o.hatched = o.fledged = 0; } else if (o.eggs === 0) { o.eggs = o.hatched = null; if (val !== 'failed') o.fledged = null; } if (val !== 'failed' && val !== 'noeggs' && o.fledged === 0) o.fledged = null; }
-  }
-  if (!ks.length) settle(b, c);
-}
-function step(to) {
-  const d = D(), t = T();
-  if (d.i < 0) { tries = true; if (headErrs().length) return render('#errs'); }
-  else if (d.i < t.boxes.length && to > d.i) {
-    const b = t.boxes[d.i].id, c = d.checks[b] = d.checks[b] || {}; tries = true;
-    const x = checkBox(c, prior(b), d.date); if (x.err.length) return render('#errs');
-    if (x.warn.some(w => !(c.ok || []).includes(w))) return render('.warn input:not(:checked)');
-    c.done = true;
-  }
-  if (to > d.i + 1) { const miss = t.boxes.findIndex((b, i) => i < to && !(d.checks[b.id] || {}).done); if (miss >= 0) to = Math.min(to, miss); }
-  d.i = to; tries = false; save(); go('check');
-}
-function finish() {
-  const d = D(), t = T(), miss = t.boxes.findIndex(b => { const c = d.checks[b.id], x = checkBox(c, prior(b.id), d.date); return x.err.length || x.warn.some(w => !((c && c.ok) || []).includes(w)); });
-  if (miss >= 0) { d.i = miss; tries = true; return render('#errs, .warn'); }
-  const v = { id: d.id, date: d.date, time: d.time, observer: d.observer.trim(), comment: d.comment, checks: d.checks, updated: Date.now(), dirty: true };
-  const i = t.visits.findIndex(x => x.id === v.id); if (i < 0) t.visits.push(v); else t.visits[i] = v;
-  delete S.drafts[S.cur]; save(); go('trail'); toast(storeOk ? 'Check saved.' : 'Not saved: this browser is blocking storage.'); sync();
-}
-
-/* ---- past checks, report, setup ---- */
-const visitsView = () => head('Past checks') + `<main class="wrap stack">${live(T()).length ? `<div class="list">${live(T()).reverse().map(v => `<button data-act="visit" data-id="${v.id}"><span>${short(v.date)}/${v.date.slice(0, 4)}<br><span class="hint">${esc(v.observer)}${v.dirty && T().conn ? ', waiting to send' : ''}</span></span><span class="hint">View</span></button>`).join('')}</div>` : '<p>No checks yet.</p>'}</main>`;
-function visitView() {
-  const all = live(T()), i = all.findIndex(v => v.id === openVisit), v = all[i]; if (!v) return visitsView();
-  const nav = (x, l) => x ? `<button data-act="visit" data-id="${x.id}">${l}: ${short(x.date)}</button>` : '';
-  return head(`Check on ${short(v.date)}/${v.date.slice(0, 4)}`) + `<main class="wrap stack"><p>Entered by ${esc(v.observer)}${v.time ? ` at ${esc(v.time)}` : ''}</p>${v.comment ? `<p><b>Trail notes:</b> ${esc(v.comment)}</p>` : ''}${boxRows(v)}<div class="row">${nav(all[i - 1], 'Earlier')}${nav(all[i + 1], 'Later')}</div><div class="row"><button class="plain" data-act="edit" data-id="${v.id}">Correct a mistake in this check</button>${isLead() ? `<button class="plain bad" data-act="del" data-id="${v.id}">Delete</button>` : ''}</div></main>`;
-}
-function reportView() {
-  const t = T(), ys = [...new Set([...live(t).map(v => +v.date.slice(0, 4)), +today().slice(0, 4)])].sort().reverse(); if (!ys.includes(year)) year = ys.length > 1 && !live(t).some(v => v.date.startsWith(ys[0])) ? ys[1] : ys[0];
-  const s = season(t, year), G = [['BB', 'Bluebird'], ['C', 'Chickadee'], ['TS', 'Tree Swallow'], ['HW', 'House Wren'], ['O', 'Other native']], cols = ['First egg', 'First hatch', 'First fledge', 'Last fledge'], dis = [...DISRUPTORS, ...EFFECTS].map(([, l], i) => [l, s.rows.reduce((a, r) => a + [...r.disr, ...r.eff][i], 0)]).filter(x => x[1]);
-  return head('VBS annual report') + `<main class="wrap stack">${field('Season', `<select id="yr" data-year>${ys.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select>`)}
-<section><h2>Nests with at least one egg</h2><div class="scroll"><table><thead><tr><th>Species</th><th>Nests</th><th>Eggs</th><th>Hatched</th><th>Fledged</th></tr></thead><tbody>${G.map(([g, l]) => `<tr><td>${l}</td>${s.totals[g].map(n => `<td>${n}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>
-<section><h2>Season dates</h2><div class="scroll"><table><thead><tr><th>Species</th>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${[['Bluebird', s.bb], [s.next === 'N/A' ? 'Next most common' : esc(s.next), s.nextDates]].map(([l, a]) => `<tr><td>${l}</td>${a.map(x => `<td>${validDate(x) ? short(x) : 'N/A'}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>
-<section><h2>Disruptions and losses</h2><p>${dis.length ? dis.map(([l, n]) => `${l}: ${n}`).join('. ') + '.' : 'None recorded.'}</p></section>
-${s.flags.length ? `<section class="err"><h3>Check before sending (${s.flags.length})</h3><ul>${s.flags.map(f => `<li>${esc(f)}</li>`).join('')}</ul></section>` : `<p style="color:var(--good)">${s.nests.length ? 'Nothing left to check.' : 'No nests recorded this season.'}</p>`}
-<button class="go" data-act="vbs">Download the filled-in VBS trail form</button><button data-act="county">Copy the totals row for the county form</button><button data-act="csv">Download all checks (CSV)</button></main>`;
-}
-function setupView() {
-  const t = T(), I = t.info, f = (k, l, a = '') => field(l, `<input id="inf-${k}" data-info="${k}" value="${esc(I[k])}" ${a}>`), yn = (k, l) => field(l, `<select id="inf-${k}" data-info="${k}"><option></option>${['Yes', 'No'].map(o => `<option ${I[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>`);
-  return head('Trail setup') + `<main class="wrap stack"><section class="stack"><h2>Trail details for VBS</h2>${field('Trail name', `<input id="tname" data-tname value="${esc(t.name)}">`)}<div class="two">${f('county', 'County or city')}${f('address', 'Trail address')}${f('lead', 'Trail lead')}${f('email', 'Lead email', 'type="email"')}${f('phone', 'Lead phone', 'type="tel"')}${yn('vbs', 'VBS member?')}${yn('nabs', 'NABS member?')}</div>${field('Trail-wide notes', `<textarea id="inf-notes" data-info="notes">${esc(I.notes)}</textarea>`)}</section>
-<section class="stack"><h2>Boxes</h2><p class="hint">Set these once. They carry over every year.</p>${t.boxes.map((b, i) => `<details class="panel" ${openBox === b.id ? 'open' : ''} data-b="${b.id}"><summary><b>Box ${esc(b.name)}</b></summary><div class="stack" style="margin-top:16px">${field('Box number or name', `<input id="bn-${b.id}" data-bname="${b.id}" value="${esc(b.name)}">`)}${TRAITS.map(([k, l, m, o]) => field(l, `<div class="chips">${o.map(([v, x]) => `<button id="tr-${b.id}-${k}-${v}" data-trait="${k}" data-v="${v}" data-b="${b.id}" aria-pressed="${[].concat(b[k] || []).includes(v)}">${esc(x)}</button>`).join('')}</div>`)).join('')}${field('Comments for VBS', `<textarea id="bx-${b.id}" data-bnote="${b.id}">${esc(b.note)}</textarea>`, 'needed for any "Other"; include repairs')}<div class="row">${t.boxes.length > 1 ? `<button data-act="copybox" data-id="${b.id}">Copy these answers to every box</button>` : ''}<button class="plain bad" data-act="rmbox" data-id="${b.id}">Remove box</button></div></div></details>`).join('')}${t.boxes.length < 30 ? '<button data-act="addbox">Add a box</button>' : ''}</section>
-<section class="stack"><h2>Shared Google Sheet</h2>${hosted ? '<p class="hint">This preview can\'t reach a Google Sheet. Host the app on your site to connect it.</p>' : `<p class="hint">Connect a sheet so every monitor sees the same record.</p>${field('Web app address', `<input id="cu" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(t.conn && t.conn.url)}">`)}${field('Lead passcode', `<input id="ck" type="password" autocomplete="off" placeholder="${t.conn ? 'Saved. Enter it again only to change it' : ''}">`)}${S.who ? '' : field('Your full name', '<input id="cn" autocomplete="name" maxlength="60">', 'recorded in the access log')}<button class="go" data-act="connect">${t.conn ? 'Reconnect' : 'Connect'}</button>${t.conn ? '<button data-act="invite">Copy the link for monitors</button><p class="hint">Monitors can add and correct checks with this link. They can\'t delete checks or change the trail setup.</p>' : ''}`}</section>
-<section class="stack"><h2>Backup</h2><div class="row"><button data-act="backup">Download backup</button><button data-act="restore">Restore a backup</button><input id="file" type="file" accept=".json,application/json" hidden></div><button class="plain bad" style="justify-self:start" data-act="rmtrail">Remove this trail from this phone</button></section></main>`;
-}
-const nameView = () => `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">${S.who ? 'Change your name' : 'Who is monitoring?'}</h1></div></div><main class="wrap stack"><p>Trail leads can see who connects to the shared trail records. The app sends your name, the kind of device and browser, a random device ID and when you connect.</p>${field('Your full name', `<input id="wn" autocomplete="name" maxlength="60" value="${esc(S.who || S.me)}">`)}<button class="go" data-act="named">Continue</button></main>`;
-const leadView = () => head('Trail lead sign-in') + `<main class="wrap stack"><p>For the person who manages this trail. Monitors don't need this.</p>${field('Lead passcode', '<input id="lk" type="password" autocomplete="off">')}<button class="go" data-act="signin">Sign in</button></main>`;
-
-const views = { home, trail: trailView, box: boxView, check: checkView, visits: visitsView, visit: visitView, report: reportView, setup: setupView, lead: leadView, name: nameView };
-function render(focus) {
-  const id = document.activeElement && document.activeElement.id, y = scrollY, px = $('.pager') && $('.pager').scrollLeft;
-  if (view !== 'home' && !T()) view = 'home'; if (view === 'check' && !D()) view = 'trail'; if (view === 'setup' && (!isLead() || isEx())) view = 'trail';
-  if (needName()) { document.body.classList.remove('ex'); app.innerHTML = nameView(); return; }
-  document.body.classList.toggle('ex', view !== 'home' && isEx());
-  app.innerHTML = views[view](); scrollTo(0, y); if (px) $('.pager') && ($('.pager').scrollLeft = px);
-  const el = focus ? $(focus) : id && document.getElementById(id); if (el) { el.focus({ preventScroll: !focus }); if (focus) el.scrollIntoView({ block: 'center' }); }
-}
-const mark = way => { try { history[way + 'State']({ view, openVisit, openBox, cur: S.cur, i: D() && D().i }, ''); } catch (e) {} };
-const go = (v, way = 'push') => { view = v; tries = false; mark(way); render(); scrollTo(0, 0); const h = $('h1'); if (h) h.focus({ preventScroll: true }); };
-/* Leaving a check keeps it, unless nothing was entered or changed */
-function pause() {
-  const d = D(); if (view !== 'check' || !d) return;
-  const was = d.editing && (S.trails[d.trail].visits.find(v => v.id === d.id)), same = was ? JSON.stringify(was.checks) === JSON.stringify(d.checks) && was.date === d.date : !Object.keys(d.checks).length;
-  if (same) delete S.drafts[S.cur]; else toast('Check kept. You can continue it from the trail page.'); save();
-}
-
-/* ---- files ---- */
-async function give(name, blob) {
-  if (hosted) { try { const d = await window.claude.use('downloads'); if (!d) return toast('Downloads are not available in this preview.'); await d.save({ filename: name, data: blob }); } catch (e) { toast('Download cancelled.'); } return; }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
-}
-const copy = async (t, done) => { try { await navigator.clipboard.writeText(t); toast(done); } catch (e) { const d = $('#dlg'); d.innerHTML = `<div class="stack"><h2>Copy this text</h2><textarea readonly rows="6">${esc(t)}</textarea><button class="go">Done</button></div>`; d.querySelector('button').onclick = () => d.close(); d.onclick = null; d.showModal(); d.querySelector('textarea').select(); } };
-function csv(t) {
-  const q = v => { let s = Array.isArray(v) ? v.join('; ') : String(v ?? ''); if (/^[=+\-@\t]/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const R = ['species', 'outcome', 'eggs', 'hatched', 'fledged', 'firstEgg', 'firstEggHow', 'hatch', 'hatchHow', 'fledge', 'fledgeHow', 'disr', 'eff', 'details'];
-  const rows = [['date', 'time', 'observer', 'box', 'status', 'species', 'eggs', 'live_young', 'dead_young', 'age', 'notes', 'trail_notes', ...R.map(k => 'ended_nest_' + k)]];
-  for (const v of live(t)) for (const b of t.boxes) { const c = v.checks[b.id]; if (!c) continue; const res = [c.prior, c.today].filter(Boolean); (res.length ? res : [{}]).forEach(r => rows.push([v.date, v.time, v.observer, b.name, lab(STATUS, c.status), c.species ? spName(c) : '', c.eggs, c.live, c.dead, lab(AGES, c.age), c.note, v.comment, ...R.map(k => k === 'species' && r.species ? spName(r) : r[k])])); }
-  return rows.map(r => r.map(q).join(',')).join('\r\n');
-}
-const fileBase = () => idFor(T().name) + '-' + year;
-const touchCfg = () => { const t = T(); t.cfgAt = Date.now(); t.cfgDirty = true; save(); };
-const b64 = s => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), unb64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
-
-const acts = {
-  home: () => { pause(); go('home'); sync(); }, trail: () => { pause(); go('trail'); }, discard: async () => { if (await ask('Discard this check?', 'What was entered will be lost.', 'Discard')) { delete S.drafts[S.cur]; save(); render(); } }, visits: () => go('visits'), report: () => go('report'), setup: () => { if (!isLead()) return go('lead'); openBox = null; go('setup'); }, lead: () => go('lead'),
-  signin: async () => { const t = T(), key = $('#lk').value.trim(); if (!key) return toast('Enter the lead passcode.'); try { const j = await call({ url: t.conn.url, key }, { action: 'ping' }); if (j.role !== 'lead') return toast('That is the monitor passcode, not the lead passcode.'); t.conn = { url: t.conn.url, key }; for (const x of Object.values(S.trails)) if (x.conn && x.conn.url === t.conn.url) { x.conn.key = key; x.role = 'lead'; } save(); go('trail'); sync(true); } catch (e) { toast(e.name === 'TypeError' || e.name === 'SyntaxError' ? "Couldn't reach the shared sheet." : e.message); } },
-  visit: e => { openVisit = e.dataset.id; go('visit'); }, box: e => { openBox = e.dataset.id; go('box'); }, sync: () => sync(true),
-  example: () => { S.cur = 'example'; year = null; if (!T()) loadExample(); save(); go('trail'); },
-  example0: () => { loadExample(); save(); go('trail', 'replace'); }, example1: () => { loadExample(true); save(); go('trail', 'replace'); }, example0r: async () => { if (await ask('Start the example over?', 'Practice checks on this phone will be cleared.', 'Start over')) acts.example0(); }, use: e => { year = null; S.cur = e.dataset.id; msg = ''; save(); go('trail'); sync(); },
-  rename: () => go('name'), named: () => { const n = $('#wn').value.trim().replace(/\s+/g, ' '); if (n.length < 2) return toast('Enter your name.'); const first = !S.who; if (!S.me || S.me === S.who) S.me = n; S.who = n; save(); go(first && T() ? (view === 'setup' ? 'setup' : 'trail') : 'home', 'replace'); sync(); },
-  offline: () => { prepareOffline(); render(); },
-  join: () => { const h = $('#jl').value.trim().split('#join=')[1]; if (!h) return toast('Paste the whole link, including the part after #join.'); location.hash = '#join=' + h; },
-  create: () => { const n = $('#nt').value.trim(), k = Math.min(30, Math.max(1, +$('#nn').value || 1)), id = idFor(n); if (!n) return toast('Enter a trail name.'); if (id === 'example') return toast('That name is kept for practice. Choose another.'); if (S.trails[id]) return toast('That trail is already on this phone.'); const lead = Object.values(S.trails).find(t => t.conn && t.role === 'lead'); S.trails[id] = newTrail(n, k); if (lead) { S.trails[id].conn = { ...lead.conn }; S.trails[id].role = 'lead'; } S.cur = id; touchCfg(); openBox = 'b1'; go('setup'); sync(); },
-  start: async () => { if (!T().boxes.length) return toast('Still loading this trail. Connect to the internet, then press Send and refresh.'); start(); },
-  prev: () => { const d = D(); if (d.i <= (d.editing ? 0 : -1)) { pause(); return go('trail'); } d.i--; save(); go('check'); },
-  next: () => step(D().i + 1), goto: e => { const i = +e.dataset.i; if (D().i < 0) return step(0); step(i); }, finish,
-  newnest: () => { set('same', false); save(); render(); }, ended: () => { const c = D().checks[T().boxes[D().i].id], pr = c.same === false ? null : prior(T().boxes[D().i].id); c.done = false; c.today = suggest({ checks: [...(pr ? pr.checks : []), { ...c, date: D().date }] }, D().date); if (!c.today.species || c.today.species === 'US' && !c.species) c.today.species = c.species || 'US'; save(); render(); },
-  untoday: () => { delete D().checks[T().boxes[D().i].id].today; save(); render(); },
-  edit: async e => { if (D() && !D().editing && !await ask('Unfinished check', 'Opening this check discards the unfinished one.', 'Discard and open')) return; start(T().visits.find(v => v.id === e.dataset.id)); },
-  del: async e => { const v = T().visits.find(x => x.id === e.dataset.id); if (!await ask('Delete this check?', `${v.date}, ${v.observer}. This removes it for every monitor.`, 'Delete')) return; v.deleted = true; v.updated = Date.now(); v.dirty = true; save(); go('visits'); sync(); },
-  vbs: () => { try { give(`${isEx() ? 'EXAMPLE ' : ''}VBS Trail Annual Summary ${fileBase()}.xlsx`, vbsWorkbook(T(), season(T(), year))); } catch (e) { toast(e.message); } },
-  county: () => copy(countyRow(T(), season(T(), year)), 'Copied. Paste into column A of the county form.'), csv: () => give(`nest-checks-${fileBase()}.csv`, new Blob(['\ufeff' + csv(T())], { type: 'text/csv' })),
-  addbox: () => { const t = T(), n = 1 + Math.max(0, ...t.boxes.map(b => +b.id.slice(1))); t.boxes.push({ id: 'b' + n, name: String(n) }); openBox = 'b' + n; touchCfg(); render(); },
-  rmbox: async e => { const t = T(), b = t.boxes.find(x => x.id === e.dataset.id); if (t.boxes.length < 2) return toast('A trail needs at least one box.'); if (!await ask(`Remove Box ${b.name}?`, 'Its past checks will no longer appear in reports, including past years.', 'Remove')) return; t.boxes = t.boxes.filter(x => x !== b); delete S.drafts[S.cur]; touchCfg(); render(); },
-  copybox: e => { const t = T(), b = t.boxes.find(x => x.id === e.dataset.id); t.boxes.forEach(x => TRAITS.forEach(([k]) => { if (b[k]) x[k] = JSON.parse(JSON.stringify(b[k])); })); touchCfg(); render(); toast('Copied to every box.'); },
-  connect: async () => { const t = T(), url = $('#cu').value.trim(), key = $('#ck').value.trim() || (t.conn ? t.conn.key : ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) return toast('The address should start with https://script.google.com and end in /exec.'); if (!key) return toast('Enter the lead passcode set in the script.'); if (!S.who) { const n = $('#cn').value.trim(); if (n.length < 2) return toast('Enter your name.'); S.who = n; S.me = S.me || n; } toast('Connecting...'); try { const j = await call({ url, key }, { action: 'sync', trail: S.cur, visits: [], config: null }); if (j.role === 'monitor') return toast('That is the monitor passcode. Enter the lead passcode here.'); if (j.config && !(t.conn && t.cfgDirty)) { Object.assign(t, j.config); delete t.cfgDirty; } t.conn = { url, key, mkey: j.monitorKey }; t.role = 'lead'; t.visits.forEach(v => v.dirty = true); save(); await sync(true); render(); } catch (e) { toast(e.name === 'TypeError' || e.name === 'SyntaxError' ? "Couldn't connect. Check that access is set to Anyone." : e.message); } },
-  invite: () => { const c = T().conn; if (!c.mkey) return toast('Go to Home, wait a moment, then try again.'); copy(location.href.split('#')[0] + '#join=' + b64(JSON.stringify({ id: S.cur, name: T().name, url: c.url, key: c.mkey })), 'Monitor link copied.'); },
-  backup: () => { const { conn, role, ...t } = T(); give(`${idFor(t.name)}-backup.json`, new Blob([JSON.stringify(t)], { type: 'application/json' })); }, restore: () => $('#file').click(),
-  rmtrail: async () => { const t = T(), n = t.visits.filter(v => v.dirty).length; if (!await ask('Remove this trail?', t.conn && !n ? 'It stays in the shared sheet and can be opened again from Home.' : 'Checks that are only on this phone will be deleted. Download a backup first.', 'Remove')) return; delete S.trails[S.cur]; delete S.drafts[S.cur]; S.cur = null; save(); go('home', 'replace'); }
 };
-app.addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.act) return acts[b.dataset.act](b);
-  if (b.dataset.set) { const v = JSON.parse(b.dataset.val); set(b.dataset.set, v, 'multi' in b.dataset); save(); return render(); }
-  if (b.dataset.trait) { const x = T().boxes.find(y => y.id === b.dataset.b), k = b.dataset.trait, v = b.dataset.v; openBox = x.id; if (k === 'ctrl') { const a = x[k] || []; x[k] = a.includes(v) ? a.filter(z => z !== v) : [...a, v]; } else x[k] = x[k] === v ? '' : v; touchCfg(); render(); }
-});
-app.addEventListener('input', e => {
-  const x = e.target.dataset, v = e.target.value, box = id => T().boxes.find(b => b.id === id);
-  if (x.in) set(x.in, v); else if (x.info) { T().info[x.info] = v; touchCfg(); } else if ('tname' in x && v.trim()) { T().name = v; touchCfg(); } else if (x.bname && v.trim()) { box(x.bname).name = v.trim(); touchCfg(); } else if (x.bnote) { box(x.bnote).note = v; touchCfg(); }
-  save();
-});
-app.addEventListener('change', async e => {
-  const x = e.target.dataset;
-  if (x.ok) { const c = D().checks[T().boxes[D().i].id]; c.ok = (c.ok || []).filter(w => w !== x.ok); if (e.target.checked) c.ok.push(x.ok); save(); }
-  if ('year' in x) { year = +e.target.value; render(); }
-  if (e.target.id === 'file' && e.target.files[0]) { try { const t = JSON.parse(await e.target.files[0].text()); if (!t.name || !Array.isArray(t.boxes) || !Array.isArray(t.visits)) throw 0; const id = idFor(t.name), old = S.trails[id]; if (old && !await ask('Replace this trail?', `${t.name} is already on this phone. The backup replaces it here.`, 'Replace')) return; t.visits.forEach(v => { v.dirty = true; v.updated = Date.now(); }); S.trails[id] = { ...newTrail(t.name, 1), ...t, conn: old ? old.conn : null, role: old && old.role }; S.cur = id; save(); go('trail'); toast('Backup restored.'); sync(); } catch (_) { toast("That file isn't a nest box backup."); } e.target.value = ''; }
-});
+let view = location.hash === '#streams' ? 'streams' : 'all', V = VIEWS[view], COLORS = V.colors;
+const STREAM_BLUE = '#2f7fa3';
+const HOME_VIEW = [[38.822, -77.175], [38.932, -77.045]];     // Arlington and Alexandria
+const REGION_VIEW = [[38.63, -77.54], [39.06, -76.98]];       // Manassas to Mason Neck to Great Falls
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const $ = id => document.getElementById(id);
+const num = n => Math.round(n).toLocaleString('en-US');
+const hrs = n => (n < 10 ? Math.round(n * 10) / 10 : num(n)) + ' h';
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 
-/* ---- saving the app itself for use without signal ---- */
-async function prepareOffline() {
-  const say = (ok, text, code = '') => { offline = { ok, text, code }; if (view === 'home') render(); };
-  offline = { ok: null, text: 'Saving the app for use without signal. Keep it open.', code: '' };
-  const iPhone = navigator.standalone !== undefined, icon = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-  if (!('serviceWorker' in navigator)) return say(false, iPhone ? 'This browser can\'t save the app. Open the page in Safari, not inside Mail, Messages or another app, and turn off Private Browsing.' : 'This browser can\'t save the app. Open the page in Chrome, not inside another app, and turn off Incognito.', 'no-sw');
+let data, siteLists, sites, siteByName;       // filled in by start()
+let maxHours = 1;                  // hours at the busiest site: fixes the circle scale (see setScale)
+const pick = { groups: new Set(Object.keys(COLORS)), activity: '', jurisdiction: '', year: '', quarters: new Set(), month: '' };   // no quarter picked = all
+
+/* 2. Load files ----------------------------------------------------------- */
+const get = (file, kind) => fetch(file).then(r => { if (!r.ok) throw new Error(file + ' did not load'); return r[kind](); });
+
+async function start() {
   try {
-    const had = navigator.serviceWorker.controller;
-    if (!prepareOffline.on) { prepareOffline.on = true; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && view !== 'check') location.reload(); }); }
-    const reg = await navigator.serviceWorker.register('sw.js'); reg.update().catch(() => {});
-    const done = await Promise.race([navigator.serviceWorker.ready.then(() => true), new Promise(ok => setTimeout(() => ok(false), 25000))]);
-    const kept = done && await caches.match(new URL('./', location.href).href);
-    if (kept) return say(true, icon || !iPhone ? 'Ready to use without signal.' : 'Ready in Safari. Now add it to your home screen and open it from the icon once while online.');
-    say(false, 'The app isn\'t saved on this phone yet. Stay online and try again.', done ? 'no-cache' : 'timeout');
-  } catch (e) {
-    if (!navigator.onLine && navigator.serviceWorker.controller) return say(true, 'Ready to use without signal.');
-    say(false, 'The phone refused to save the app. Check that private browsing is off and that there is free storage, then try again.', `${e.name}: ${e.message}`.slice(0, 160));
-  }
+    const [csv, streamCsv, lines, json] = await Promise.all([get('sites.csv', 'text'), get('streams.csv', 'text'), get('streams.geojson', 'json'), get('data.json', 'json')]);
+    siteLists = { all: readCsv(csv), streams: readCsv(streamCsv) };
+    addStreams(lines);
+    use(json);
+    map.fitBounds(HOME_VIEW);
+    drawBaseMap();
+    connectStore();
+  } catch (e) { $('period').textContent = 'The map data could not be loaded: ' + e.message; }
 }
 
-/* ---- start up ---- */
-const boot = () => {
-  if (location.hash.startsWith('#join=')) {
-    try { const j = JSON.parse(unb64(location.hash.slice(6))); if (!/^https:\/\/script\.google\.com\//.test(j.url)) throw 0; const id = String(j.id); S.trails[id] = S.trails[id] || newTrail(String(j.name), 0); const t = S.trails[id]; if (!(t.role === 'lead' && t.conn && t.conn.url === j.url)) { t.conn = { url: j.url, key: String(j.key) }; t.role = 'monitor'; } S.cur = id; view = 'trail'; save(); msg = 'Loading the trail.'; } catch (e) { toast("That monitor link isn't complete. Ask your trail lead for a new one."); }
-    history.replaceState(null, '', location.pathname);
+// Switch the page to a data set (the shipped file, a saved update, or a file just chosen)
+function use(next) {
+  data = next;
+  if (!data.quarters) {              // data.json made before the quarter filter existed
+    data.quarters = {};
+    for (const r of data.rows) {
+      const y = data.years?.[r[0].slice(0, 4)] ?? data, [a, z] = [r[0] + '-01', r[0] + '-' + new Date(r[0].slice(0, 4), r[0].slice(5), 0).getDate()];
+      const q = data.quarters[quarterOf(r[0])] ??= { first: '9999', last: '0', entries: 0, batch: y.batch ?? 0 };
+      q.first = [q.first, a > y.first ? a : y.first].sort()[0]; q.last = [q.last, z < y.last ? z : y.last].sort()[1]; q.entries += r[5];
+    }
   }
-  mark('replace'); render(); sync();
-};
-addEventListener('popstate', e => { if (location.hash.startsWith('#join=')) return; const x = e.state || { view: 'home' }; if (view === 'check' && x.view !== 'check') pause(); view = x.view; openVisit = x.openVisit; openBox = x.openBox; if (S.trails[x.cur]) S.cur = x.cur; if (view === 'check' && D() && x.i != null) D().i = x.i; tries = false; render(); scrollTo(0, 0); });
-addEventListener('online', () => sync()); addEventListener('hashchange', () => { if (location.hash.startsWith('#join=')) boot(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
-if (!hosted) prepareOffline();
-if (!hosted && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-boot();
+  setView();
 }
+
+// Point the page at one of the two views: its table, its list of places, its colors and its words
+function setView() {
+  V = VIEWS[view]; COLORS = V.colors;
+  sites = siteLists[view];
+  siteByName = new Map(sites.map(s => [s.name, s]));
+  const t = view === 'streams' ? data.streams ?? { places: [], activities: [], rows: [] } : data;
+  data.kinds = t.activities;
+  data.table = t.rows.map(([month, place, activity, volunteer, hours, entries]) => ({
+    month, year: month.slice(0, 4), quarter: quarterOf(month), place: t.places[place], activity: t.activities[activity].name,
+    group: t.activities[activity].group, volunteer, hours, entries
+  }));
+  Object.assign(pick, { groups: new Set(Object.keys(COLORS)), activity: '', jurisdiction: '' });
+  $('title').textContent = V.title; $('l-area').textContent = V.areaLabel; $('listtitle').textContent = V.list;
+  $('offtext').textContent = V.offText; $('search').placeholder = V.find; $('search').value = '';
+  document.body.className = view;
+  $('l-activity').hidden = view === 'streams';
+  for (const v in VIEWS) $('v-' + v).toggleAttribute('aria-current', v === view);
+  map.closePopup();
+  if (!yearsIn(data).includes(pick.year)) pick.year = '';
+
+  pick.month = '';
+  setScale(); fillSelects();
+  draw();
+}
+
+const yearsIn = d => [...new Set(Object.keys(d.quarters).map(q => q.slice(0, 4)))].sort();
+const inPeriod = q => (!pick.year || q.startsWith(pick.year)) && (!pick.quarters.size || pick.quarters.has(q.slice(5)));   // q like "2025 Q2"
+
+// Circle scale. One year: the busiest site in ANY single year, so years can be compared by eye.
+function setScale() {
+  const bySite = sum(data.table.filter(r => siteByName.get(r.place)?.lat), r => pick.year ? r.place + r.year : r.place);
+  maxHours = Math.max(1, ...bySite.values());
+}
+
+/* 3. Base map --------------------------------------------------------------- */
+const map = L.map('map', { preferCanvas: true, minZoom: 8, maxZoom: 17, zoomSnap: 0.5, attributionControl: false });
+map.setView([38.88, -77.1], 12);
+['water', 'local', 'major', 'edges'].forEach((name, i) => { map.createPane(name).style.zIndex = 210 + i; });
+const layer = (file, pane, style) => get(file, 'json').then(g =>
+  L.geoJSON(g, { pane, interactive: false, renderer: L.canvas({ pane }), style }).addTo(map)).catch(() => null);
+
+async function drawBaseMap() {
+  layer('water.geojson', 'water', { stroke: false, fillColor: '#bcd9e8', fillOpacity: 1 });
+  layer('boundaries.geojson', 'edges', { color: '#7d8f86', weight: 1.4, dashArray: '6 5' });
+  const major = layer('roads-major.geojson', 'major', { color: '#c3ccc7', weight: 2.2 });
+  const local = await layer('roads-local.geojson', 'local', { color: '#dde3e0', weight: 1 });
+  const zoomed = () => local && (map.getZoom() >= 12.5 ? map.addLayer(local) : map.removeLayer(local));
+  map.on('zoomend', zoomed); zoomed();
+
+  // On an ordinary web host, use OpenStreetMap's street tiles. Claude's viewer blocks outside images.
+  if (!window.claude) {
+    const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, opacity: .75 }).addTo(map);
+    tiles.once('tileload', async () => { map.off('zoomend', zoomed); [local, await major].forEach(l => l && l.remove()); });
+  }
+}
+const label = (text, lat, lon, cls = '') => L.marker([lat, lon], { interactive: false, keyboard: false,
+  icon: L.divIcon({ className: 'place ' + cls, html: text, iconSize: null }) }).addTo(map);
+if (window.claude) {
+  label('Arlington', 38.8785, -77.099); label('Alexandria', 38.8155, -77.078); label('Falls Church', 38.8815, -77.1775);
+  label('McLean', 38.9345, -77.1775); label('Washington', 38.9075, -77.03); label('Annandale', 38.831, -77.196);
+  label('Vienna', 38.901, -77.265); label('Potomac River', 38.823, -77.0345, 'water');
+}
+
+map.on('zoomend', () => $('map').classList.toggle('far', map.getZoom() < 10.5));     // hide place names when far out
+
+// Size key, bottom left
+const key = L.control({ position: 'bottomleft' });
+key.onAdd = () => L.DomUtil.create('div', 'sizekey');
+key.addTo(map);
+
+/* 4. Filtering --------------------------------------------------------------- */
+function sum(rows, by) {                     // total hours per value of by(row), as a Map
+  const out = new Map();
+  for (const r of rows) out.set(by(r), (out.get(by(r)) ?? 0) + r.hours);
+  return out;
+}
+const keep = (r, skip) =>
+  (skip === 'groups' || pick.groups.has(r.group)) &&
+  (!pick.activity || r.activity === pick.activity) &&
+  (!pick.jurisdiction || siteByName.get(r.place)?.[V.area] === pick.jurisdiction) &&
+  inPeriod(r.quarter) &&
+  (skip === 'month' || !pick.month || r.month === pick.month);
+// Volunteers can only be counted within one export, because the random numbers change each time.
+// Returns null when the rows mix quarters that came from different exports.
+const people = rows => new Set(rows.map(r => data.quarters[r.quarter].batch ?? 0)).size > 1 ? null : new Set(rows.map(r => r.volunteer)).size;
+const ranked = m => [...m].sort((a, b) => b[1] - a[1]);
+const splitBar = (rows, full) => {           // bar split by type of work; full = hours that fill the width
+  const g = sum(rows, r => r.group);
+  return `<div class="bar">${Object.keys(COLORS).filter(k => g.get(k)).map(k =>
+    `<i style="--c:${COLORS[k]};width:${g.get(k) / full * 100}%"></i>`).join('')}</div>`;
+};
+
+/* 5. Drawing ------------------------------------------------------------------ */
+const circles = L.layerGroup().addTo(map), circleOf = new Map();
+let siteRows = new Map();
+
+function draw() {
+  const rows = data.table.filter(r => keep(r));
+  siteRows = Map.groupBy ? Map.groupBy(rows, r => r.place) : rows.reduce((m, r) => (m.set(r.place, [...(m.get(r.place) ?? []), r]), m), new Map());
+  const total = rows.reduce((s, r) => s + r.hours, 0);
+  const totals = ranked(sum(rows, r => r.place));
+  const mapped = totals.filter(([p]) => siteByName.has(p));
+  const mappedHours = mapped.reduce((s, x) => s + x[1], 0);
+
+  const date = d => { const [y, m, day] = d.split('-'); return `${MONTHS[m - 1]} ${+day}, ${y}`; };
+  const span = Object.entries(data.quarters).filter(([q]) => inPeriod(q)).map(x => x[1]);
+  $('period').textContent = `${date(span.map(y => y.first).sort()[0])} to ${date(span.map(y => y.last).sort().at(-1))}${pick.quarters.size ? `, ${[...pick.quarters].sort().join(' and ').replace(/ and (?=.* and )/g, ', ')} only` : ''}. ${V.note}`;
+  $('figures').innerHTML = [['Hours', num(total)], people(rows) === null ? [`Volunteers (pick a ${pick.year ? 'quarter' : 'year'})`, '–'] : ['Volunteers', num(people(rows))], [V.count, view === 'streams' ? new Set(mapped.map(([p]) => siteByName.get(p).stream)).size : mapped.length],
+    [V.share, total ? Math.round(mappedHours / total * 100) + '%' : '0%']]
+    .map(([t, d]) => `<div><dt>${t}</dt><dd>${d}</dd></div>`).join('');
+
+  drawCircles(mapped.filter(([p]) => siteByName.get(p).lat));
+  drawStreams(rows);
+  drawTime();
+  drawSiteList(mapped);
+  drawOffMap(rows.filter(r => !siteByName.has(r.place)), total);
+}
+
+function drawCircles(mapped) {
+  const open = circles.getLayers().find(c => c.isPopupOpen())?.siteName;
+  circles.clearLayers(); circleOf.clear();
+  for (const [name, hours] of mapped) {                  // biggest first, so small ones stay on top
+    const s = siteByName.get(name), rows = siteRows.get(name);
+    const lead = ranked(sum(rows, r => r.group))[0][0];
+    const c = L.circleMarker([+s.lat, +s.lon], {
+      radius: Math.max(4, V.biggest * Math.sqrt(hours / maxHours)),       // area, not radius, shows hours
+      color: '#fff', weight: 1.5, fillColor: COLORS[lead], fillOpacity: .82
+    }).bindTooltip(`${esc(name)}: ${hrs(hours)}`).bindPopup(() => popup(s, rows, hours), { autoPanPaddingTopLeft: [50, 12], autoPanPaddingBottomRight: [12, 70] });
+    c.siteName = name;
+    circles.addLayer(c); circleOf.set(name, c);
+  }
+  if (open) circleOf.get(open)?.openPopup();
+  const size = h => { const d = 2 * Math.max(4, V.biggest * Math.sqrt(h / maxHours)); return `<div><span class="w"><b style="width:${d}px;height:${d}px"></b></span>${h} h</div>`; };
+  key.getContainer().innerHTML = '<strong>Circle area = hours</strong>' + V.sizes.filter(h => h <= maxHours).map(size).join('') + `<p>Color: largest type of work${view === 'streams' ? '<br>Line width: hours on the stream' : ''}</p>`;
+}
+
+function popup(s, rows, hours) {
+  const acts = ranked(sum(rows, r => r.activity)), n = rows.reduce((t, r) => t + r.entries, 0), v = people(rows);
+  return `<h3>${esc(s.name)}</h3><p>${esc(s[V.area])}${s.accuracy === 'approximate' ? ', approximate position' : ''}</p>
+    <p><strong>${hrs(hours)}</strong> ${v === null ? '' : `from ${v} volunteer${v > 1 ? 's' : ''} `}in ${n} log ${n > 1 ? 'entries' : 'entry'}</p>
+    <div class="rows">${acts.slice(0, 5).map(([a, h]) => `<div><span>${esc(a)}</span><span>${hrs(h)}</span>${splitBar(rows.filter(r => r.activity === a), acts[0][1])}</div>`).join('')}
+    ${acts.length > 5 ? `<div>and ${acts.length - 5} more activit${acts.length > 6 ? 'ies' : 'y'}</div>` : ''}</div>`;
+}
+
+/* Streams view: one line per stream, as wide as its hours */
+const lineOf = new Map(), lineLayer = L.layerGroup(), nameLayer = L.layerGroup();
+let streamRows = new Map();
+function addStreams(geojson) {
+  map.createPane('streams').style.zIndex = 390;                       // above roads, below circles
+  for (const f of geojson.features) {
+    const name = f.properties.name, path = f.geometry.coordinates.map(([x, y]) => [y, x]);
+    const line = L.polyline(path, { pane: 'streams', renderer: L.svg({ pane: 'streams', padding: .5 }), color: STREAM_BLUE, lineCap: 'round', lineJoin: 'round' })
+      .bindTooltip('', { sticky: true }).bindPopup(() => streamPopup(name), { autoPanPaddingTopLeft: [50, 12], autoPanPaddingBottomRight: [12, 70] });
+    lineOf.set(name, line); lineLayer.addLayer(line);
+    const [x, y] = f.properties.label;
+    nameLayer.addLayer(L.marker([y, x], { interactive: false, keyboard: false, icon: L.divIcon({ className: 'place water', html: esc(name), iconSize: null }) }));
+  }
+}
+function drawStreams(rows) {
+  const on = view === 'streams';
+  for (const l of [lineLayer, nameLayer]) on ? map.addLayer(l) : map.removeLayer(l);
+  if (!on) return;
+  streamRows = new Map();
+  for (const r of rows) {
+    const s = siteByName.get(r.place)?.stream;
+    if (s) streamRows.set(s, [...(streamRows.get(s) ?? []), r]);
+  }
+  const hours = s => (streamRows.get(s) ?? []).reduce((t, r) => t + r.hours, 0);
+  const top = Math.max(1, ...[...lineOf.keys()].map(hours));
+  for (const [name, line] of lineOf) {
+    const h = hours(name);
+    line.setStyle({ weight: h ? 3 + 11 * h / top : 2, opacity: h ? .85 : .5 });
+    line.setTooltipContent(`${esc(name)}: ${h ? hrs(h) : 'no hours logged'}`);
+  }
+}
+function streamPopup(name) {
+  const rows = streamRows.get(name) ?? [], hours = rows.reduce((t, r) => t + r.hours, 0);
+  if (!rows.length) return `<h3>${esc(name)}</h3><p>No hours logged with these filters.</p>`;
+  const kinds = ranked(sum(rows, r => r.group)), places = ranked(sum(rows, r => r.place)), v = people(rows);
+  return `<h3>${esc(name)}</h3><p><strong>${hrs(hours)}</strong>${v === null ? '' : ` from ${v} volunteer${v > 1 ? 's' : ''}`}</p>
+    <div class="rows">${kinds.map(([k, h]) => `<div><span>${esc(k)}</span><span>${hrs(h)}</span>${splitBar(rows.filter(r => r.group === k), kinds[0][1])}</div>`).join('')}</div>
+    <p style="margin-top:10px">${places.map(([p, h]) => `${esc(p.replace(name + ' (place', '(place').replace(/^\(place not stated\)/, 'Place not stated'))}: ${hrs(h)}`).join('<br>')}</p>`;
+}
+function drawStreamList() {
+  const q = $('search').value.trim().toLowerCase();
+  const list = ranked(new Map([...streamRows].map(([s, r]) => [s, r.reduce((t, x) => t + x.hours, 0)]))), top = list[0]?.[1] ?? 1;
+  $('sites').innerHTML = list.filter(([s]) => s.toLowerCase().includes(q)).map(([s, h]) =>
+    `<li><button type="button" data-stream="${esc(s)}"><span>${esc(s)}</span><span>${hrs(h)}</span>${splitBar(streamRows.get(s), top)}</button></li>`).join('')
+    || '<li>No stream matches these filters.</li>';
+}
+function showStream(name) {
+  const line = lineOf.get(name), dots = [...circleOf].filter(([p]) => siteByName.get(p).stream === name).map(x => x[1]);
+  if (line) { map.fitBounds(line.getBounds(), { padding: [40, 40], maxZoom: 15, animate: false }); line.openPopup(); }
+  else if (dots.length) { map.setView(dots[0].getLatLng(), 13, { animate: false }); L.popup().setLatLng(dots[0].getLatLng()).setContent(streamPopup(name)).openOn(map); }
+  if (innerWidth <= 860) $('mapbox').scrollIntoView({ block: 'center' });
+}
+
+// One bar per year when several years are showing, otherwise one bar per month
+function drawTime() {
+  const years = yearsIn(data), byYear = !pick.year && years.length > 1, unit = byYear ? 'year' : 'month';
+  const rows = data.table.filter(r => keep(r, 'month'));
+  const bars = byYear ? years : [...new Set(data.table.filter(r => inPeriod(r.quarter)).map(r => r.month))].sort();
+  const totals = sum(rows, r => r[unit]), top = Math.max(1, ...totals.values());
+  $('charttitle').textContent = byYear ? 'Hours by year' : `Hours by month, ${pick.year || years[0]}`;
+  $('charthint').textContent = byYear ? 'Select a year to see its months.' : 'Select a month to filter the map.';
+  $('months').innerHTML = bars.map(b => {
+    const g = sum(rows.filter(r => r[unit] === b), r => r.group), short = byYear ? b : MONTHS[b.slice(5) - 1];
+    const text = `${byYear ? b : short + ' ' + b.slice(0, 4)}, ${hrs(totals.get(b) ?? 0)}`;
+    return `<button type="button" id="t${b}" data-${unit}="${b}" aria-pressed="${pick[unit] === b}" title="${text}" aria-label="${text}">
+      ${Object.keys(COLORS).filter(k => g.get(k)).map(k => `<i style="--c:${COLORS[k]};height:${g.get(k) / top * 92}px"></i>`).join('')}${short}</button>`;
+  }).join('');
+}
+
+function drawSiteList(mapped) {
+  if (view === 'streams') return drawStreamList();
+  const q = $('search').value.trim().toLowerCase(), top = mapped[0]?.[1] ?? 1;
+  const list = mapped.filter(([n]) => n.toLowerCase().includes(q));
+  $('sites').innerHTML = list.map(([n, h]) =>
+    `<li><button type="button" data-site="${esc(n)}"><span>${esc(n)}</span><span>${hrs(h)}</span>${splitBar(siteRows.get(n), top)}</button></li>`).join('')
+    || '<li>No mapped site matches these filters.</li>';
+}
+
+function drawOffMap(rows, total) {
+  const off = rows.reduce((s, r) => s + r.hours, 0), acts = ranked(sum(rows, r => r.activity));
+  $('offmap').hidden = !off;
+  $('offtitle').textContent = `${num(off)} of ${num(total)} hours ${V.off}`;
+  $('offlist').innerHTML = acts.slice(0, 12).map(([a, h]) =>
+    `<div><span>${esc(a)}</span><span>${hrs(h)}</span>${splitBar(rows.filter(r => r.activity === a), acts[0][1])}</div>`).join('')
+    + (acts.length > 12 ? `<div>${acts.length - 12} other activities<span>${hrs(acts.slice(12).reduce((s, x) => s + x[1], 0))}</span></div>` : '');
+}
+
+/* 6. Controls -------------------------------------------------------------------- */
+function fillSelects() {
+  const fill = (el, first, list, value) => {
+    el.innerHTML = `<option value="">${first}</option>` + list.sort().map(x => `<option>${esc(x)}</option>`).join('');
+    el.value = value;
+  };
+  fill($('year'), 'All years', yearsIn(data), pick.year);
+  drawQuarters();
+  fill($('activity'), 'All activities', data.kinds.filter(a => pick.groups.has(a.group)).map(a => a.name), pick.activity);
+  fill($('jurisdiction'), V.areaAll, [...new Set(sites.map(s => s[V.area]))], pick.jurisdiction);
+  $('groups').innerHTML = Object.entries(COLORS).map(([g, c]) =>
+    `<button type="button" data-group="${g}" aria-pressed="${pick.groups.has(g)}" style="--c:${c}"><i></i>${g}</button>`).join('');
+}
+$('groups').onclick = e => {
+  const g = e.target.closest('button')?.dataset.group; if (!g) return;
+  pick.groups.has(g) ? pick.groups.delete(g) : pick.groups.add(g);
+  if (!pick.groups.size) pick.groups = new Set(Object.keys(COLORS));      // never leave an empty map
+  if (!data.kinds.some(a => a.name === pick.activity && pick.groups.has(a.group))) pick.activity = '';
+  fillSelects(); draw();
+  document.querySelector(`[data-group="${g}"]`).focus();
+};
+$('activity').onchange = e => { pick.activity = e.target.value; draw(); };
+$('jurisdiction').onchange = e => { pick.jurisdiction = e.target.value; draw(); };
+// Quarter slicer: click one or several; click again to release. None pressed means the whole period.
+function drawQuarters() {
+  const have = new Set(Object.keys(data.quarters).filter(q => !pick.year || q.startsWith(pick.year)).map(q => q.slice(5)));
+  for (const q of pick.quarters) if (!have.has(q)) pick.quarters.delete(q);
+  $('quarters').innerHTML = ['Q1', 'Q2', 'Q3', 'Q4'].map(q =>
+    `<button type="button" id="b${q}" data-quarter="${q}" aria-pressed="${pick.quarters.has(q)}" ${have.has(q) ? '' : 'disabled title="No data"'}>${q}</button>`).join('');
+}
+$('quarters').onclick = e => {
+  const q = e.target.closest('button')?.dataset.quarter; if (!q) return;
+  pick.quarters.has(q) ? pick.quarters.delete(q) : pick.quarters.add(q);
+  pick.month = ''; drawQuarters(); draw(); $('b' + q).focus();
+};
+function pickYear(y) { pick.year = y; pick.month = ''; $('year').value = y; drawQuarters(); setScale(); draw(); }
+$('year').onchange = e => pickYear(e.target.value);
+$('months').onclick = e => {
+  const { year, month } = e.target.closest('button')?.dataset ?? {};
+  if (year) { pickYear(year); $('year').focus({ preventScroll: true }); }
+  if (month) { pick.month = pick.month === month ? '' : month; draw(); $('t' + month)?.focus(); }
+};
+$('reset').onclick = () => {
+  Object.assign(pick, { groups: new Set(Object.keys(COLORS)), activity: '', jurisdiction: '', year: '', quarters: new Set(), month: '' });
+  $('search').value = ''; setScale(); fillSelects(); draw();
+};
+$('search').oninput = () => draw();
+$('sites').onclick = e => {
+  const { site: n, stream } = e.target.closest('button')?.dataset ?? {};
+  if (stream) return showStream(stream);
+  if (!n) return;
+  const c = circleOf.get(n);
+  map.setView(c.getLatLng(), Math.max(map.getZoom(), 14), { animate: false });
+  c.openPopup();
+  if (innerWidth <= 860) $('mapbox').scrollIntoView({ block: 'center' });
+};
+addEventListener('hashchange', () => {
+  const next = location.hash === '#streams' ? 'streams' : 'all';
+  if (next === view || !data) return;
+  view = next; setView(); map.fitBounds(HOME_VIEW);
+});
+$('home').onclick = () => { map.closePopup(); map.fitBounds(HOME_VIEW); };
+$('all').onclick = () => { map.closePopup(); map.fitBounds(REGION_VIEW); };
+new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+
+/* 7. Updating -----------------------------------------------------------------------
+   Visitors never see this panel. It appears in two places only: the private Claude copy, for people
+   who can edit it, and a copy run on your own computer with "python -m http.server". */
+let pending = null, store = null, before = null;     // before = the data on the map when a file was chosen
+
+$('file').onchange = async e => {
+  const file = e.target.files[0]; if (!file) return;
+  $('status').textContent = 'Reading the file…'; $('report').textContent = $('yearpick').textContent = ''; $('actions').hidden = true;
+  try {
+    await loadExcelReader();
+    const result = convert(readWorkbook(XLSX, await file.arrayBuffer()), siteLists.all, file.name, siteLists.streams);
+    before ??= data;
+    chooseQuarters(result.data);
+    $('status').textContent += ` ${num(result.skipped)} rows in the file were left out (training, chapter admin or incomplete).`;
+    $('report').innerHTML = result.unmatched.length ? `<h2>Places typed in the export but not in sites.csv</h2>
+      <p>Add a row, or an alias on an existing row, for any that matter. This list is not saved.</p>
+      <ul>${result.unmatched.slice(0, 60).map(([t, x]) => `<li>${esc(t)}: ${hrs(x)}</li>`).join('')}</ul>` : '';
+  } catch (err) { $('status').textContent = 'That file could not be used. ' + err.message; }
+};
+
+// One tick box per quarter in the file. A quarter starts unticked when the file holds under half the hours
+// already on the map, because that is usually a few stray entries and not the whole quarter.
+function chooseQuarters(fresh) {
+  const total = (d, y) => d.rows.reduce((s, r) => s + (quarterOf(r[0]) === y ? r[4] : 0), 0);
+  const list = Object.keys(fresh.quarters).sort().map(y => ({ y, now: total(before, y), next: total(fresh, y) }));
+  $('yearpick').innerHTML = list.map(({ y, now, next }) => `<label><input type="checkbox" value="${y}" ${next >= now / 2 ? 'checked' : ''}>
+    <span>${now ? `Replace ${y}: ${num(now)} h now, ${num(next)} h in this file` : `Add ${y}: ${num(next)} h`}</span></label>`).join('');
+  const apply = () => {
+    const chosen = new Set([...$('yearpick').querySelectorAll(':checked')].map(c => c.value));
+    pending = chosen.size ? mergeQuarters(before, fresh, chosen) : null;
+    use(pending ? structuredClone(pending) : before);
+    $('actions').hidden = !pending;
+    $('status').textContent = pending ? 'Showing the result on this screen only.' : 'No quarter is ticked, so nothing changes.';
+  };
+  $('yearpick').onchange = apply;
+  apply();
+}
+
+function loadExcelReader() {           // SheetJS is only fetched when somebody updates the data
+  if (window.XLSX) return;
+  return new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+    s.onload = ok; s.onerror = () => no(new Error('The Excel reader did not load; check the connection.'));
+    document.head.append(s);
+  });
+}
+
+// data.json, for hosting on GitHub Pages: replace the old file with this one
+$('download').onclick = async () => {
+  const text = JSON.stringify(pending);
+  before = null;                     // a second file chosen now builds on this result
+  try {
+    if (window.claude) {
+      const d = await claude.use('downloads');
+      if (!d) throw new Error('downloads are not available in this view');
+      await d.save({ filename: 'data.json', data: text });
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = 'data.json'; a.click();
+    }
+  } catch (e) { $('status').textContent = 'data.json was not saved: ' + (e.message ?? 'cancelled'); }
+};
+
+// Shared storage, when the page runs as a Claude artifact. Rows are saved in parts, and the
+// "current" record is switched last, so viewers never see a half-written update.
+async function connectStore() {
+  if (!window.claude) return;
+  store = await claude.use('db'); if (!store) return;
+  const user = await claude.use('user');
+  if (user && await user.canEdit()) $('publish').hidden = $('update').hidden = false;
+  let shown = '';
+  store.doc('dataset/current').onSnapshot(async snap => {
+    const c = snap.data(); if (!c || c.version === shown || pending) return;
+    try {
+      const parts = await Promise.all(Array.from({ length: c.parts }, (_, i) => store.doc(`versions/${c.version}-${i}`).get()));
+      if (parts.some(p => !p.exists)) return;
+      shown = c.version;
+      use({ ...JSON.parse(c.about), rows: parts.flatMap(p => JSON.parse(p.data().rows)) });
+    } catch (e) { $('status').textContent = 'The saved update could not be read; showing the original data.'; }
+  }, () => {});
+}
+$('publish').onclick = async () => {
+  $('publish').disabled = true; $('status').textContent = 'Saving…';
+  try {
+    const { rows, ...about } = pending, version = 'v' + Date.now(), size = 3000;
+    const old = (await store.doc('dataset/current').get()).data();
+    const parts = Math.ceil(rows.length / size);
+    for (let i = 0; i < parts; i++) await store.doc(`versions/${version}-${i}`).set({ rows: JSON.stringify(rows.slice(i * size, (i + 1) * size)) });
+    await store.doc('dataset/current').set({ version, parts, about: JSON.stringify(about) });
+    pending = before = null; $('yearpick').textContent = '';
+    $('status').textContent = 'Saved. Everyone who opens this map now sees this data.';
+    $('actions').hidden = true;
+    if (old) for (let i = 0; i < old.parts; i++) store.doc(`versions/${old.version}-${i}`).delete().catch(() => {});
+  } catch (e) { $('status').textContent = 'Not saved: ' + (e.message ?? e.code); }
+  $('publish').disabled = false;
+};
+
+// Public website: take the panel out of the page altogether
+if (!window.claude) {
+  if (['localhost', '127.0.0.1'].includes(location.hostname)) $('update').hidden = false;
+  else $('update').remove();
+}
+
+start();
