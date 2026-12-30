@@ -36,7 +36,7 @@ function loadExample(full) {
 }
 
 /* ---- sending to the shared Google Sheet ---- */
-/* Sent with every request for the access log: the name given, a random device ID and the kind of device */
+/* Sent with every request for the access log. Explained to users on the App info page: keep the two in step. */
 const kind = () => { const u = navigator.userAgent, os = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Macintosh/.test(u) ? 'Mac' : /CrOS/.test(u) ? 'Chromebook' : 'Other'; return os + ', ' + (/Edg/.test(u) ? 'Edge' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'other browser'); };
 const needName = () => !S.who && Object.values(S.trails).some(t => t.conn);
 async function call(conn, body) {
@@ -93,6 +93,13 @@ const head = (title, more = '') => `${crumbs()}<div class="top"><div class="wrap
 /* ---- home ---- */
 const joinPanel = `<div class="panel"><h2>Join a trail</h2>${field('Link from your trail lead', '<input id="jl" autocomplete="off" placeholder="Paste the link here">')}<button class="go" data-act="join">Join</button></div>`;
 const newPanel = `<div class="panel"><h2>Set up a new trail</h2>${field('Trail name', '<input id="nt" autocomplete="off">')}${field('Number of boxes', '<input id="nn" type="number" inputmode="numeric" min="1" max="30" value="5">')}<button class="go" data-act="create">Create trail</button></div>`;
+/* "Synced" is only said when it is true: a connected trail, nothing waiting and no error */
+function serviceLine() {
+  const ts = Object.values(S.trails).filter(t => t.conn), later = 'collect data without cell service, and it will sync when you reconnect.';
+  if (!ts.length) return 'This app also works without cell service.';
+  if (!navigator.onLine) return "You're not connected right now. You can still " + later;
+  return (!msg && ts.some(t => t.synced) && !ts.some(t => t.visits.some(v => v.dirty)) ? "You're synced. " : '') + 'You can ' + later;
+}
 const heroArt = [null, { checks: [{ status: 'nest' }] }, { checks: [{ status: 'eggs', eggs: 5 }] }, { checks: [{ status: 'young', live: 4 }] }];
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 function home() {
@@ -104,8 +111,9 @@ function home() {
   return `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">${APP}</h1><p style="margin-top:6px">${fresh ? 'Weekly nest box checks for bluebird trails.' : 'Choose a trail to see its last check or start a new one.'}</p><div class="trail">${heroArt.map(n => `<span style="flex:0 0 84px">${boxArt(n)}</span>`).join('')}</div></div><div class="grass"></div></div>
 <main class="wrap stack">${!storeOk ? '<div class="err">This browser is blocking saved data. Checks will be lost when the page closes. Turn off private browsing.</div>' : ''}${fresh ? '' : `<h2>Trails</h2>${ids.map(card).join('')}`}
 ${wait || msg ? `<div class="row" style="justify-content:space-between"><span class="bad">${esc(msg || plural(wait, 'check') + ' waiting to send.')}</span><button data-act="sync">Send and refresh</button></div>` : ''}
-${hosted ? '' : extra(fresh, 'Join a trail with a link', joinPanel)}${lead || hosted || !ids.some(id => S.trails[id].conn) ? extra(hosted && fresh, lead || hosted ? 'Set up a new trail' : 'Trail leads: set up a new trail', newPanel) : ''}${S.who && !fresh ? `<p class="hint">Connecting as ${esc(S.who)}. <button class="plain" style="min-height:0;padding:4px" data-act="rename">Change name</button></p>` : ''}${hasExample ? `<section class="stack" style="gap:10px;margin-top:14px"><h2>Practice</h2><button class="card practice" data-act="example"><span><b>Example Trail</b><br>For training and demos. Nothing entered here reaches a real trail.${S.drafts.example ? '<br><span class="bad">Unfinished practice check</span>' : ''}</span><span class="open">Open</span></button></section>` : ''}
-${offline ? `<section style="margin-top:14px" aria-live="polite"><h2>Without signal</h2><p class="${offline.ok === false ? 'bad' : ''}" id="off" style="margin-top:6px">${esc(offline.text)}</p><p class="hint">${offline.code ? `Details: ${esc(offline.code)}. ` : ''}App version 7</p>${offline.ok === false ? '<button data-act="offline" style="margin-top:8px">Try again</button>' : ''}</section>` : ''}</main>`;
+${hosted ? '' : extra(fresh, 'Join a trail with a link', joinPanel)}${lead || hosted || !ids.some(id => S.trails[id].conn) ? extra(hosted && fresh, lead || hosted ? 'Set up a new trail' : 'Trail leads: set up a new trail', newPanel) : ''}${S.who && !fresh ? `<p class="hint">Monitoring as ${esc(S.who)}. <button class="plain" style="min-height:0;padding:4px" data-act="rename">Change name</button></p>` : ''}${hasExample ? `<section class="stack" style="gap:10px;margin-top:14px"><h2>Practice</h2><button class="card practice" data-act="example"><span><b>Example Trail</b><br>For training and demos. Nothing entered here reaches a real trail.${S.drafts.example ? '<br><span class="bad">Unfinished practice check</span>' : ''}</span><span class="open">Open</span></button></section>` : ''}
+${offline ? `<div style="margin-top:14px" aria-live="polite"><p id="off" class="${offline.ok === false ? 'bad' : 'hint'}" style="font-size:15px">${esc(offline.text || serviceLine())}</p>${offline.ok === false ? `${offline.code ? `<p class="hint">Details: ${esc(offline.code)}</p>` : ''}<button data-act="offline" style="margin-top:8px">Try again</button>` : ''}</div>` : ''}
+<footer class="row" style="border-top:1.5px solid var(--line);padding-top:8px;gap:4px 14px"><span class="hint">App version 12</span><button class="plain" data-act="info">App info and privacy</button></footer></main>`;
 }
 function trailView() {
   const t = T();
@@ -241,16 +249,41 @@ function setupView() {
 <section class="stack"><h2>Shared Google Sheet</h2>${hosted ? '<p class="hint">This preview can\'t reach a Google Sheet. Host the app on your site to connect it.</p>' : `<p class="hint">Connect a sheet so every monitor sees the same record.</p>${field('Web app address', `<input id="cu" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(t.conn && t.conn.url)}">`)}${field('Lead passcode', `<input id="ck" type="password" autocomplete="off" placeholder="${t.conn ? 'Saved. Enter it again only to change it' : ''}">`)}${S.who ? '' : field('Your full name', '<input id="cn" autocomplete="name" maxlength="60">', 'recorded in the access log')}<button class="go" data-act="connect">${t.conn ? 'Reconnect' : 'Connect'}</button>${t.conn ? '<button data-act="invite">Copy the link for monitors</button><p class="hint">Monitors can add and correct checks with this link. They can\'t delete checks or change the trail setup.</p>' : ''}`}</section>
 <section class="stack"><h2>Backup</h2><div class="row"><button data-act="backup">Download backup</button><button data-act="restore">Restore a backup</button><input id="file" type="file" accept=".json,application/json" hidden></div><button class="plain bad" style="justify-self:start" data-act="rmtrail">Remove this trail from this phone</button></section></main>`;
 }
-const nameView = () => `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">${S.who ? 'Change your name' : 'Who is monitoring?'}</h1></div></div><main class="wrap stack"><p>Trail leads can see who connects to the shared trail records. The app sends your name, the kind of device and browser, a random device ID and when you connect.</p>${field('Your full name', `<input id="wn" autocomplete="name" maxlength="60" value="${esc(S.who || S.me)}">`)}<button class="go" data-act="named">Continue</button></main>`;
+let typed = null;
+const DESIGNER = 'Kayla Hinrichs';
+const FIELDS = [
+  ['Date, time and monitor', 'Puts checks in order and shows who to ask about an entry.'],
+  ["What's in the box", 'One required answer per box, so a blank never has to be interpreted later. It also decides which questions appear next.'],
+  ['Species', 'VBS totals nests separately for bluebirds, chickadees, Tree Swallows, House Wrens and other native birds.'],
+  ['Eggs, live young and dead young', 'VBS asks for eggs, hatched and fledged. Weekly counts are the evidence for those totals.'],
+  ['Age of young', 'Helps estimate hatch and fledge dates, and warns monitors to leave the box closed when young could jump too early.'],
+  ['How the nest ended', 'The final egg, hatched and fledged numbers are asked for while the monitor still remembers, instead of being worked out at the end of the year.'],
+  ['First egg, hatch and fledge dates', 'VBS asks for season dates. Each one is marked seen, estimated or unknown, so a guess is never mistaken for an observation.'],
+  ['Disruptions and losses', "Uses VBS's own categories, such as snakes, ants, House Sparrows and missing eggs."],
+  ['Box details', 'Construction, mounting, predator guards and habitat. VBS asks every year, but they rarely change, so the trail lead enters them once.'],
+  ['Notes', 'For anything the next monitor should know. Always optional.']
+];
+const infoView = () => `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">App info and privacy</h1></div></div><main class="wrap stack">
+<section class="stack" style="gap:8px"><h2>About this app</h2><p>${APP} records weekly nest box checks and uses them to fill in the Virginia Bluebird Society (VBS) trail report.</p><p><b>Designed by ${esc(DESIGNER)}.</b></p><p>Pilot version. It has not yet been adopted by ARMN, and it is not a VBS product.</p></section>
+<section class="stack" style="gap:8px"><h2>Built with AI assistance</h2><p>${esc(DESIGNER)} set the requirements and directed the design. The code was written with Claude, an AI assistant made by Anthropic, and tested against one trail's 2026 records.</p><p>The app itself does not use AI. Your checks are not sent to an AI service, and the totals are ordinary arithmetic that a trail lead reviews.</p></section>
+<section class="stack" style="gap:8px"><h2>What's collected</h2><p><b>What you enter:</b> your name, the date and time, and your answers for each box.</p><p><b>When you connect to the shared records:</b> your name, the kind of device and browser, a random device ID, which trails you open, when you first and last connected, and how many times. Wrong passcode attempts are recorded too.</p><p><b>Why:</b> so trail leads can notice if someone who isn't a monitor is using the app.</p><p><b>Who can see it:</b> monitors with the trail link can see past checks and the names on them. Only trail leads can see the connection record.</p><p><b>Where it's kept:</b> in a Google Sheet managed by the trail lead, and on your own device. Google, and GitHub, which hosts the app, may keep their own technical logs.</p><p><b>Not collected by this app:</b> your location, contacts, photos or other activity on your device. The Example Trail stays on your device and is never sent.</p></section>
+<section class="stack" style="gap:8px"><h2>Why these questions</h2><p>The starting point was the VBS Trail Annual Summary form, version 2025-8. Each number VBS needs was traced back to what a monitor would have to notice at the box. Those questions were then compared with ARMN's weekly form and one trail's 2026 entries.</p><p>That review found the weekly form captured what was seen each visit, but never asked how a nest ended. This app adds that question, and shows only the questions that fit what's in the box.</p><div class="list">${FIELDS.map(([a, b]) => `<div style="display:block"><b>${esc(a)}</b><br>${esc(b)}</div>`).join('')}</div></section>
+<p>Questions about the app or your information? Ask your trail lead.</p><button class="go" data-act="back">Back</button></main>`;
+const nameView = () => `<div class="top" style="padding-top:max(10px,env(safe-area-inset-top))"><div class="wrap"><h1 tabindex="-1">${S.who ? 'Change your name' : 'Who is monitoring?'}</h1></div></div><main class="wrap stack">${field('Your full name', `<input id="wn" autocomplete="name" maxlength="60" value="${esc(typed ?? (S.who || S.me))}">`)}<button class="go" data-act="named">Continue</button><button class="plain" style="justify-self:start" data-act="info">App info and privacy</button></main>`;
 const leadView = () => head('Trail lead sign-in') + `<main class="wrap stack"><p>For the person who manages this trail. Monitors don't need this.</p>${field('Lead passcode', '<input id="lk" type="password" autocomplete="off">')}<button class="go" data-act="signin">Sign in</button></main>`;
 
-const views = { home, trail: trailView, box: boxView, check: checkView, visits: visitsView, visit: visitView, report: reportView, setup: setupView, lead: leadView, name: nameView };
+const views = { home, trail: trailView, box: boxView, check: checkView, visits: visitsView, visit: visitView, report: reportView, setup: setupView, lead: leadView, name: nameView, info: infoView };
+let drawn = '';
 function render(focus) {
   const id = document.activeElement && document.activeElement.id, y = scrollY, px = $('.pager') && $('.pager').scrollLeft;
   if (view !== 'home' && !T()) view = 'home'; if (view === 'check' && !D()) view = 'trail'; if (view === 'setup' && (!isLead() || isEx())) view = 'trail';
-  if (needName()) { document.body.classList.remove('ex'); app.innerHTML = nameView(); return; }
+  if (needName() && view !== 'info') { document.body.classList.remove('ex'); app.innerHTML = nameView(); return; }
   document.body.classList.toggle('ex', view !== 'home' && isEx());
-  app.innerHTML = views[view](); scrollTo(0, y); if (px) $('.pager') && ($('.pager').scrollLeft = px);
+  /* Redrawing the same screen keeps half-typed text and opened sections */
+  const same = drawn === view + S.cur, kept = same ? ['jl', 'nt', 'nn', 'cu', 'ck', 'cn', 'lk'].map(k => [k, document.getElementById(k)]).filter(x => x[1]).map(([k, e]) => [k, e.value]) : [], open = same ? [...app.querySelectorAll('details.more')].filter(d => d.open).map(d => d.firstElementChild.textContent) : [];
+  app.innerHTML = views[view](); drawn = view + S.cur;
+  kept.forEach(([k, v]) => { const e = document.getElementById(k); if (e) e.value = v; }); app.querySelectorAll('details.more').forEach(d => { if (open.includes(d.firstElementChild.textContent)) d.open = true; });
+  scrollTo(0, y); if (px) $('.pager') && ($('.pager').scrollLeft = px);
   const el = focus ? $(focus) : id && document.getElementById(id); if (el) { el.focus({ preventScroll: !focus }); if (focus) el.scrollIntoView({ block: 'center' }); }
 }
 const mark = way => { try { history[way + 'State']({ view, openVisit, openBox, cur: S.cur, i: D() && D().i }, ''); } catch (e) {} };
@@ -285,7 +318,7 @@ const acts = {
   visit: e => { openVisit = e.dataset.id; go('visit'); }, box: e => { openBox = e.dataset.id; go('box'); }, sync: () => sync(true),
   example: () => { S.cur = 'example'; year = null; if (!T()) loadExample(); save(); go('trail'); },
   example0: () => { loadExample(); save(); go('trail', 'replace'); }, example1: () => { loadExample(true); save(); go('trail', 'replace'); }, example0r: async () => { if (await ask('Start the example over?', 'Practice checks on this phone will be cleared.', 'Start over')) acts.example0(); }, use: e => { year = null; S.cur = e.dataset.id; msg = ''; save(); go('trail'); sync(); },
-  rename: () => go('name'), named: () => { const n = $('#wn').value.trim().replace(/\s+/g, ' '); if (n.length < 2) return toast('Enter your name.'); const first = !S.who; if (!S.me || S.me === S.who) S.me = n; S.who = n; save(); go(first && T() ? (view === 'setup' ? 'setup' : 'trail') : 'home', 'replace'); sync(); },
+  rename: () => { typed = null; go('name'); }, info: () => { const w = $('#wn'); typed = w ? w.value : null; go('info'); }, back: () => history.back(), named: () => { const n = $('#wn').value.trim().replace(/\s+/g, ' '); if (n.length < 2) return toast('Enter your name.'); const first = !S.who; if (!S.me || S.me === S.who) S.me = n; S.who = n; typed = null; save(); go(first && T() ? (view === 'setup' ? 'setup' : 'trail') : 'home', 'replace'); sync(); },
   offline: () => { prepareOffline(); render(); },
   join: () => { const h = $('#jl').value.trim().split('#join=')[1]; if (!h) return toast('Paste the whole link, including the part after #join.'); location.hash = '#join=' + h; },
   create: () => { const n = $('#nt').value.trim(), k = Math.min(30, Math.max(1, +$('#nn').value || 1)), id = idFor(n); if (!n) return toast('Enter a trail name.'); if (id === 'example') return toast('That name is kept for practice. Choose another.'); if (S.trails[id]) return toast('That trail is already on this phone.'); const lead = Object.values(S.trails).find(t => t.conn && t.role === 'lead'); S.trails[id] = newTrail(n, k); if (lead) { S.trails[id].conn = { ...lead.conn }; S.trails[id].role = 'lead'; } S.cur = id; touchCfg(); openBox = 'b1'; go('setup'); sync(); },
@@ -301,7 +334,7 @@ const acts = {
   addbox: () => { const t = T(), n = 1 + Math.max(0, ...t.boxes.map(b => +b.id.slice(1))); t.boxes.push({ id: 'b' + n, name: String(n) }); openBox = 'b' + n; touchCfg(); render(); },
   rmbox: async e => { const t = T(), b = t.boxes.find(x => x.id === e.dataset.id); if (t.boxes.length < 2) return toast('A trail needs at least one box.'); if (!await ask(`Remove Box ${b.name}?`, 'Its past checks will no longer appear in reports, including past years.', 'Remove')) return; t.boxes = t.boxes.filter(x => x !== b); delete S.drafts[S.cur]; touchCfg(); render(); },
   copybox: e => { const t = T(), b = t.boxes.find(x => x.id === e.dataset.id); t.boxes.forEach(x => TRAITS.forEach(([k]) => { if (b[k]) x[k] = JSON.parse(JSON.stringify(b[k])); })); touchCfg(); render(); toast('Copied to every box.'); },
-  connect: async () => { const t = T(), url = $('#cu').value.trim(), key = $('#ck').value.trim() || (t.conn ? t.conn.key : ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) return toast('The address should start with https://script.google.com and end in /exec.'); if (!key) return toast('Enter the lead passcode set in the script.'); if (!S.who) { const n = $('#cn').value.trim(); if (n.length < 2) return toast('Enter your name.'); S.who = n; S.me = S.me || n; } toast('Connecting...'); try { const j = await call({ url, key }, { action: 'sync', trail: S.cur, visits: [], config: null }); if (j.role === 'monitor') return toast('That is the monitor passcode. Enter the lead passcode here.'); if (j.config && !(t.conn && t.cfgDirty)) { Object.assign(t, j.config); delete t.cfgDirty; } t.conn = { url, key, mkey: j.monitorKey }; t.role = 'lead'; t.visits.forEach(v => v.dirty = true); save(); await sync(true); render(); } catch (e) { toast(e.name === 'TypeError' || e.name === 'SyntaxError' ? "Couldn't connect. Check that access is set to Anyone." : e.message); } },
+  connect: async () => { const t = T(), url = $('#cu').value.trim(), key = $('#ck').value.trim() || (t.conn ? t.conn.key : ''); if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)) return toast('The address should start with https://script.google.com and end in /exec.'); if (!key) return toast('Enter the lead passcode set in the script.'); if (!S.who) { const n = $('#cn').value.trim(); if (n.length < 2) return toast('Enter your name.'); S.who = n; S.me = S.me || n; } toast('Connecting...'); try { const j = await call({ url, key }, { action: 'sync', trail: S.cur, visits: [], config: null }); if (j.role === 'monitor') return toast('That is the monitor passcode. Enter the lead passcode here.'); if (j.config && !(t.conn && t.cfgDirty)) { Object.assign(t, j.config); delete t.cfgDirty; } t.conn = { url, key, mkey: j.monitorKey }; t.role = 'lead'; $('#ck').value = ''; t.visits.forEach(v => v.dirty = true); save(); await sync(true); render(); } catch (e) { toast(e.name === 'TypeError' || e.name === 'SyntaxError' ? "Couldn't connect. Check that access is set to Anyone." : e.message); } },
   invite: () => { const c = T().conn; if (!c.mkey) return toast('Go to Home, wait a moment, then try again.'); copy(location.href.split('#')[0] + '#join=' + b64(JSON.stringify({ id: S.cur, name: T().name, url: c.url, key: c.mkey })), 'Monitor link copied.'); },
   backup: () => { const { conn, role, ...t } = T(); give(`${idFor(t.name)}-backup.json`, new Blob([JSON.stringify(t)], { type: 'application/json' })); }, restore: () => $('#file').click(),
   rmtrail: async () => { const t = T(), n = t.visits.filter(v => v.dirty).length; if (!await ask('Remove this trail?', t.conn && !n ? 'It stays in the shared sheet and can be opened again from Home.' : 'Checks that are only on this phone will be deleted. Download a backup first.', 'Remove')) return; delete S.trails[S.cur]; delete S.drafts[S.cur]; S.cur = null; save(); go('home', 'replace'); }
@@ -327,7 +360,7 @@ app.addEventListener('change', async e => {
 /* ---- saving the app itself for use without signal ---- */
 async function prepareOffline() {
   const say = (ok, text, code = '') => { offline = { ok, text, code }; if (view === 'home') render(); };
-  offline = { ok: null, text: 'Saving the app for use without signal. Keep it open.', code: '' };
+  offline = { ok: null, text: 'Getting ready to work without cell service. Keep the app open.', code: '' };
   const iPhone = navigator.standalone !== undefined, icon = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   if (!('serviceWorker' in navigator)) return say(false, iPhone ? 'This browser can\'t save the app. Open the page in Safari, not inside Mail, Messages or another app, and turn off Private Browsing.' : 'This browser can\'t save the app. Open the page in Chrome, not inside another app, and turn off Incognito.', 'no-sw');
   try {
@@ -336,10 +369,10 @@ async function prepareOffline() {
     const reg = await navigator.serviceWorker.register('sw.js'); reg.update().catch(() => {});
     const done = await Promise.race([navigator.serviceWorker.ready.then(() => true), new Promise(ok => setTimeout(() => ok(false), 25000))]);
     const kept = done && await caches.match(new URL('./', location.href).href);
-    if (kept) return say(true, icon || !iPhone ? 'Ready to use without signal.' : 'Ready in Safari. Now add it to your home screen and open it from the icon once while online.');
+    if (kept) return say(true, icon || !iPhone ? '' : 'Almost ready. Add this page to your home screen, then open it from the icon once while online.');
     say(false, 'The app isn\'t saved on this phone yet. Stay online and try again.', done ? 'no-cache' : 'timeout');
   } catch (e) {
-    if (!navigator.onLine && navigator.serviceWorker.controller) return say(true, 'Ready to use without signal.');
+    if (!navigator.onLine && navigator.serviceWorker.controller) return say(true, '');
     say(false, 'The phone refused to save the app. Check that private browsing is off and that there is free storage, then try again.', `${e.name}: ${e.message}`.slice(0, 160));
   }
 }
@@ -353,7 +386,7 @@ const boot = () => {
   mark('replace'); render(); sync();
 };
 addEventListener('popstate', e => { if (location.hash.startsWith('#join=')) return; const x = e.state || { view: 'home' }; if (view === 'check' && x.view !== 'check') pause(); view = x.view; openVisit = x.openVisit; openBox = x.openBox; if (S.trails[x.cur]) S.cur = x.cur; if (view === 'check' && D() && x.i != null) D().i = x.i; tries = false; render(); scrollTo(0, 0); });
-addEventListener('online', () => sync()); addEventListener('hashchange', () => { if (location.hash.startsWith('#join=')) boot(); });
+addEventListener('online', () => { if (view === 'home') render(); sync(); }); addEventListener('offline', () => { if (view === 'home') render(); }); addEventListener('hashchange', () => { if (location.hash.startsWith('#join=')) boot(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
 if (!hosted) prepareOffline();
 if (!hosted && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
