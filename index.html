@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#1c5a9c">
 <meta name="apple-mobile-web-app-title" content="ARMN Nests">
 <link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="leaflet.css">
 <link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <style>
@@ -34,7 +35,7 @@ main{padding-block:24px calc(110px + env(safe-area-inset-bottom))}
 .practice{border:2px dashed var(--wood);background:none}.ex{--sky:light-dark(#6d4524,#4d2f17);--roof:#e3c39a}
 .more summary{cursor:pointer;color:var(--act);font-weight:600;padding:10px 0}.top .wrap{padding-block:18px}.top .plain{color:#fff}
 .chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{min-width:48px;padding:8px 14px;font-weight:500}.chips [aria-pressed=true]{background:var(--act);border-color:var(--act);color:var(--on);font-weight:700}
-.pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pick button{min-height:58px;line-height:1.2}
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pick button{min-height:58px;line-height:1.2}.pick [aria-pressed=true]{background:var(--act);border-color:var(--act);color:var(--on);font-weight:700}.pick [aria-pressed=true]::before{content:"\2713\00a0"}
 .bar{position:sticky;bottom:0;background:var(--bg);border-top:1.5px solid var(--line);padding:10px 0 calc(10px + env(safe-area-inset-bottom))}.bar .wrap{display:flex;gap:10px}.bar .go{flex:1}
 .panel{background:var(--tint);border-radius:14px;padding:18px;display:grid;gap:18px}
 .err{background:var(--rustbg);border-radius:12px;padding:14px 16px}.err ul{margin:6px 0 0;padding-left:20px}
@@ -45,10 +46,14 @@ main{padding-block:24px calc(110px + env(safe-area-inset-bottom))}
 .trail small{font-size:14px;font-weight:400;opacity:.95}.grass{height:12px;background:#4f7d3a}
 .pager{display:flex;gap:6px;overflow-x:auto;margin-top:12px;padding:3px}.pager button{flex:0 0 auto;min-width:48px;border-color:#ffffff80;background:none;color:#fff;padding:4px 10px}.pager [aria-current]{background:#fff;color:#1c5a9c}.pager .ok::after{content:" \2713"}
 .list{display:grid;border-top:1.5px solid var(--line)}.list>*{border:0;border-bottom:1.5px solid var(--line);border-radius:0;text-align:left;padding:14px 2px;display:flex;gap:12px;justify-content:space-between;align-items:center;background:none}
+.map{height:240px;border-radius:14px;border:1.5px solid var(--line);background:light-dark(#e6ecdf,#2a2f27);z-index:0;font:inherit}.map.tall{height:calc(100dvh - 230px);min-height:320px}.pin{display:grid;place-items:center;min-width:28px;height:28px;padding:0 6px;border-radius:14px;background:#1c5a9c;color:#fff;border:2px solid #fff;font-weight:700;font-size:14px;white-space:nowrap;box-shadow:0 1px 4px #0007;width:max-content;transform:translate(-50%,-50%)}.pin.nest{background:#2b6b34}.pin.bad{background:#b0431b;color:#fff}.pin.here{outline:3px solid #ffc05c}.leaflet-popup-content{font-size:15px}.leaflet-popup-content button{color:#1c5a9c;background:#fff;border-color:#d9cec4;margin-top:8px}.key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;color:var(--soft)}.key i{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:5px}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:right;padding:9px 8px;border-bottom:1.5px solid var(--line);font-variant-numeric:tabular-nums}th:first-child,td:first-child{text-align:left}thead th{font-size:15px;color:var(--soft)}
-#toast{position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));margin:auto;max-width:440px;background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:12px;text-align:center;z-index:9}#toast:empty{display:none}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.tile{background:var(--tint);border-radius:12px;padding:12px 8px;text-align:center}.tile b{display:block;font-size:28px;line-height:1.1;font-weight:700}.tile span{font-size:14px;color:var(--soft)}.bars{display:grid;grid-template-columns:minmax(84px,max-content) 1fr;gap:6px 10px;align-items:center;font-size:15px;margin:8px 0 0}.bars>span{max-width:150px;line-height:1.2}.bars>div{display:flex;align-items:center;gap:8px;border-left:1.5px solid var(--line);min-height:24px}.bars i{display:block;height:18px;background:var(--act);border-radius:0 4px 4px 0;flex:none}.bars b{font-weight:600;font-variant-numeric:tabular-nums}
+#toast{pointer-events:none;position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));margin:auto;max-width:440px;background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:12px;text-align:center;z-index:9}#toast:empty{display:none}
 dialog{border:0;border-radius:16px;padding:22px;max-width:420px;width:calc(100% - 32px);background:var(--bg);color:var(--ink)}dialog::backdrop{background:#0008}
 @media(max-width:480px){body{font-size:16px}h1{font-size:30px}th,td{padding:8px 4px;font-size:14px}thead th{font-size:13px}}
+.labels{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}.label{background:#fff;color:#000;border:1.5px dashed #999;border-radius:8px;padding:10px;text-align:center;font-size:13px;line-height:1.3;break-inside:avoid}.label svg{display:block;width:100%;height:auto}.label b{display:block;font-size:24px;line-height:1.2}.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:0}.facts dt{color:var(--soft)}.facts dd{margin:0;font-weight:600}.facts a{color:var(--act)}
+@media print{.crumbs,.top,.noprint,#toast{display:none!important}body{background:#fff}main{padding:0}.labels{grid-template-columns:repeat(3,2.3in);gap:.15in}.label{border-radius:0}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -56,10 +61,12 @@ dialog{border:0;border-radius:16px;padding:22px;max-width:420px;width:calc(100% 
 <div id="app"><div class="top"><div class="wrap"><h1>ARMN Nest Box Monitoring</h1></div></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <dialog id="dlg"></dialog>
+<script src="leaflet.js"></script>
 <script src="vbs-template.js"></script>
 <script src="logic.js"></script>
 <script src="vbs.js"></script>
 <script src="example.js"></script>
+<script src="qr.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
 const SPECIES = [
   ['BB', 'Eastern Bluebird', 'BB'], ['CC', 'Carolina Chickadee', 'C'], ['TS', 'Tree Swallow', 'TS'],
   ['HW', 'House Wren', 'HW'], ['CW', 'Carolina Wren', 'O'], ['TT', 'Tufted Titmouse', 'O'],
-  ['WN', 'White-breasted Nuthatch', 'O'], ['ON', 'Other native bird', 'O'],
+  ['WN', 'White-breasted Nuthatch', 'O'], ['ON', 'Other bird', 'O'],
   ['HS', 'House Sparrow', 'HS'], ['US', 'Not sure yet', 'US']
 ];
 const STATUS = [
@@ -57,6 +57,14 @@ function nestsIn(visits, box) {
   }
   return out;
 }
+/* Reads "38.84, -77.10" from typed or pasted text */
+function readGeo(s) { const m = /(-?\d{1,2}\.\d+)\s*°?\s*[, \t]\s*(-?\d{1,3}\.\d+)/.exec(s || ''); return m && Math.abs(+m[1]) <= 90 && Math.abs(+m[2]) <= 180 ? { lat: +m[1], lng: +m[2], at: m.index } : null; }
+/* One location per line, such as "Box 1-1: 38.12345, -77.12345" */
+function readList(text) {
+  const out = [], bad = []; for (const l of String(text).split(/\r?\n/)) { if (!l.trim()) continue; const g = readGeo(l), name = g ? l.slice(0, g.at).replace(/^[\s*•\-–]+/, '').replace(/^(nest\s*box|box|location|site)\b\s*#?/i, '').replace(/[\s:,;=]+$/, '').trim() : ''; if (g && name && name.length <= 30 && !out.some(x => x.name === name)) out.push({ name, lat: g.lat, lng: g.lng }); else bad.push(l.trim()); }
+  return { out, bad };
+}
+const hasGeo = b => isNum(b.lat) && isNum(b.lng);
 /* The unfinished nest in a box just before a date, or null. */
 function activeNest(visits, box, date, skipId) {
   const n = nestsIn(visits.filter(v => v.id !== skipId && v.date <= date), box).pop();
@@ -67,7 +75,7 @@ const nestSpecies = n => { const c = [...n.checks].reverse().find(c => c.species
 
 /* Start the "how did it end" answers from what was already recorded. */
 function suggest(nest, date) {
-  const ch = nest.checks, eggs = maxOf(nest, 'eggs'), young = Math.max(0, ...ch.map(c => (isNum(c.live) ? c.live : 0) + (isNum(c.dead) ? c.dead : 0)));
+  const ch = nest.checks.map(c => c.status === 'closed' && c.live === 'u' ? { ...c, live: undefined } : c), eggs = maxOf(nest, 'eggs'), young = Math.max(0, ...ch.map(c => (isNum(c.live) ? c.live : 0) + (isNum(c.dead) ? c.dead : 0)));
   const r = { ...nestSpecies(nest), outcome: '', eggs: Math.max(eggs, young) || (ch.some(c => c.eggs === 'u' || c.live === 'u') ? 'u' : 0), hatched: young || (ch.some(c => c.live === 'u') ? 'u' : 0), fledged: null,
     firstEgg: '', firstEggHow: '', hatch: '', hatchHow: '', fledge: '', fledgeHow: '', disr: [], eff: [], details: '' };
   const fe = ch.findIndex(c => isNum(c.eggs) && c.eggs > 0);
@@ -90,9 +98,16 @@ function suggest(nest, date) {
   return r;
 }
 
+/* First egg and first hatch dates that earlier checks already settled for this nest. Monitors see them but don't re-enter them. */
+function carried(prior, date) {
+  if (!prior || nestSpecies(prior).species === 'HS') return {};
+  const s = suggest(prior, date), o = {}; for (const k of ['firstEgg', 'hatch']) if (validDate(s[k])) o[k] = s[k];
+  return o.firstEgg && o.hatch && gap(o.firstEgg, o.hatch) <= 0 ? {} : o;  // two estimates that clash stay editable
+}
 /* Missing or impossible answers in a finished nest (err) and unlikely ones to confirm (warn). */
 function checkResult(r, date) {
   const err = [], warn = [];
+  if (r.species === 'HS') return { err, warn };  // VBS doesn't monitor House Sparrows
   if (!r.species) err.push('Choose the species.');
   if (!r.outcome) err.push('Choose how the nest ended.');
   if (!r.disr.length) err.push('Choose what disrupted the nest, or "Nothing seen".');
@@ -128,6 +143,7 @@ function checkResult(r, date) {
 function mustAsk(c, prior) {
   if (!prior || !ACTIVE.includes(c.status)) return false;
   const had = k => prior.checks.some(x => x.status === k), was = nestSpecies(prior).species;
+  if (c.species === 'HS' && was === 'HS') return false;
   return (c.status === 'nest' && (had('eggs') || had('young'))) || (c.status === 'eggs' && had('young')) ||
     !!(c.species && c.species !== 'US' && was !== 'US' && c.species !== was);
 }
@@ -136,10 +152,14 @@ function checkBox(c, prior, date) {
   if (!c || !c.status) return { err: ['Choose what you found.'], warn };
   if (c.status === 'skip') return { err, warn };
   const act = ACTIVE.includes(c.status);
+  if (c.status === 'old') { if (!c.species) err.push('Choose the species, or "Not sure yet".'); if (c.species === 'ON' && !(c.sname || '').trim()) err.push('Name the bird.'); if (c.gone == null) err.push('Say whether you removed the old nest.'); }
+  if (c.status === 'closed' && c.species !== 'HS' && c.live == null) err.push('Enter the number of young seen or heard, or "Couldn\'t tell".');
   if (act && !c.species) err.push('Choose the species, or "Not sure yet".');
   if (act && c.species === 'ON' && !(c.sname || '').trim()) err.push('Name the bird.');
-  if (c.status === 'eggs' && c.eggs == null) err.push('Enter the number of eggs.');
-  if (c.status === 'young') {
+  const hs = act && c.species === 'HS';
+  if (hs && !c.hs) err.push('Say whether you removed the House Sparrow nest.');
+  if (!hs && c.status === 'eggs' && c.eggs == null) err.push('Enter the number of eggs.');
+  if (!hs && c.status === 'young') {
     if (c.live == null) err.push('Enter the number of live young.');
     if (c.dead == null) err.push('Enter the number of dead young, even if 0.');
     if (c.eggs == null) err.push('Enter the number of eggs still unhatched, even if 0.');
@@ -168,6 +188,7 @@ function season(trail, year) {
     G.forEach(g => row.act[g] = [0, 0, 0, 0]);
     ns.forEach((n, i) => {
       nests.push(n); const r = n.result;
+      if (!r && nestSpecies(n).species === 'HS') { row.disr[1]++; flags.push(`Box ${b.name}: the House Sparrow nest from ${short(n.checks[0].date)} is still marked as awaiting removal.`); return; }
       if (!r) { flags.push(`Box ${b.name}: the ${spName(nestSpecies(n))} nest from ${short(n.checks[0].date)} was never marked finished, so it isn't counted.`); return; }
       const eggs = r.outcome === 'noeggs' ? 0 : r.eggs, g = group(r.species);
       if (g === 'HS') row.disr[1]++;
@@ -200,4 +221,4 @@ function season(trail, year) {
   const totals = {}; G.forEach(g => totals[g] = [0, 1, 2, 3].map(j => rows.reduce((s, r) => s + r.act[g][j], 0)));
   return { year, visits, rows, nests, flags, totals, bb: dates(done.filter(n => n.result.species === 'BB')), next: next ? next.k : 'N/A', nextDates: next ? dates(next.list) : ['N/A', 'N/A', 'N/A', 'N/A'] };
 }
-if (typeof module !== 'undefined') module.exports = { season, nestsIn, activeNest, suggest, checkResult, checkBox, mustAsk };
+if (typeof module !== 'undefined') module.exports = { season, nestsIn, activeNest, suggest, checkResult, checkBox, mustAsk, carried, readList, readGeo };
