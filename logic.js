@@ -4,7 +4,7 @@ const SPECIES = [
   ['BB', 'Eastern Bluebird', 'BB'], ['CC', 'Carolina Chickadee', 'C'], ['TS', 'Tree Swallow', 'TS'],
   ['HW', 'House Wren', 'HW'], ['CW', 'Carolina Wren', 'O'], ['TT', 'Tufted Titmouse', 'O'],
   ['WN', 'White-breasted Nuthatch', 'O'], ['ON', 'Other bird', 'O'],
-  ['HS', 'House Sparrow', 'HS'], ['US', 'Not sure yet', 'US']
+  ['HS', 'House Sparrow', 'HS'], ['US', 'Not sure', 'US']
 ];
 const STATUS = [
   ['empty', 'Empty'], ['nest', 'Nest, no eggs yet'], ['eggs', 'Eggs'], ['young', 'Young'],
@@ -51,13 +51,13 @@ function nestsIn(visits, box) {
     if (c.prior) { const n = cur || { box, checks: [] }; n.result = c.prior; n.ended = v.date; if (!cur) out.push(n); cur = null; }
     if (ACTIVE.includes(c.status)) {
       if (!cur) { cur = { box, checks: [] }; out.push(cur); }
-      cur.checks.push({ date: v.date, ...c });
+      cur.checks.push({ date: v.date, vid: v.id, ...c });
       if (c.today) { cur.result = c.today; cur.ended = v.date; cur = null; }
     }
   }
   return out;
 }
-/* Reads "38.84, -77.10" from typed or pasted text */
+/* Reads "38.12, -77.12" from typed or pasted text */
 function readGeo(s) { const m = /(-?\d{1,2}\.\d+)\s*°?\s*[, \t]\s*(-?\d{1,3}\.\d+)/.exec(s || ''); return m && Math.abs(+m[1]) <= 90 && Math.abs(+m[2]) <= 180 ? { lat: +m[1], lng: +m[2], at: m.index } : null; }
 /* One location per line, such as "Box 1-1: 38.12345, -77.12345" */
 function readList(text) {
@@ -127,7 +127,7 @@ function checkResult(r, date) {
     if (!r[k + 'How']) err.push(`Say whether the ${l} date was seen, estimated or unknown.`);
     else if (r[k + 'How'] !== 'unk') {
       if (!validDate(r[k])) err.push(`Enter the ${l} date.`);
-      else if (r[k] > date) err.push(`The ${l} date is after this visit.`);
+      else if (r[k] > date) err.push(`The ${l} date is after this check.`);
       else got[k] = r[k];
     }
   }
@@ -152,9 +152,9 @@ function checkBox(c, prior, date) {
   if (!c || !c.status) return { err: ['Choose what you found.'], warn };
   if (c.status === 'skip') return { err, warn };
   const act = ACTIVE.includes(c.status);
-  if (c.status === 'old') { if (!c.species) err.push('Choose the species, or "Not sure yet".'); if (c.species === 'ON' && !(c.sname || '').trim()) err.push('Name the bird.'); if (c.gone == null) err.push('Say whether you removed the old nest.'); }
+  if (c.status === 'old') { if (!c.species) err.push('Choose the species, or "Not sure".'); if (c.species === 'ON' && !(c.sname || '').trim()) err.push('Name the bird.'); if (c.gone == null) err.push('Say whether you removed the old nest.'); }
   if (c.status === 'closed' && c.species !== 'HS' && c.live == null) err.push('Enter the number of young seen or heard, or "Couldn\'t tell".');
-  if (act && !c.species) err.push('Choose the species, or "Not sure yet".');
+  if (act && !c.species) err.push('Choose the species, or "Not sure".');
   if (act && c.species === 'ON' && !(c.sname || '').trim()) err.push('Name the bird.');
   const hs = act && c.species === 'HS';
   if (hs && !c.hs) err.push('Say whether you removed the House Sparrow nest.');
